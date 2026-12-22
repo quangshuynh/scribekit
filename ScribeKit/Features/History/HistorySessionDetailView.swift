@@ -249,7 +249,13 @@ struct HistorySessionDetailView: View {
                 title: "Transcript not exported",
                 message: message + " The meeting's own files are unchanged."
             ) {
-                Button("Dismiss") { model.dismissExportFeedback() }
+                HStack(spacing: Spacing.small) {
+                    if model.canRetryExport(session) {
+                        Button("Try Again…") { Task { await model.retryExport(of: session) } }
+                            .accessibilityHint("Choose where to save the copy again")
+                    }
+                    Button("Dismiss") { model.dismissExportFeedback() }
+                }
             }
         }
     }

@@ -77,6 +77,10 @@ final class HistoryModel {
     /// Where the last transcript export stands.
     private(set) var exportState: ExportState = .idle
 
+    /// The file name the last failed export was going to be saved under,
+    /// when choosing a location again could succeed.
+    private var exportRetryName: String?
+
     /// The save folder the current listing came from.
     private(set) var destination: URL?
 
@@ -366,23 +370,49 @@ final class HistoryModel {
     /// destination, a cancelled panel leaves no file and no state, and the
     /// copy is the transcript's bytes exactly. The meeting folder is only read.
     ///
-    /// - Parameter session: The meeting to export.
-    func exportTranscript(of session: HistorySession) async {
+    /// - Parameters:
+    ///   - session: The meeting to export.
+    ///   - suggestedName: The file name the panel offers, when not the
+    ///     meeting's own; trying again offers the name that failed.
+    func exportTranscript(of session: HistorySession, suggestedName: String? = nil) async {
         guard canExport(session) else { return }
-        let name = TranscriptExporter.suggestedFilename(for: session)
+        let name = suggestedName ?? TranscriptExporter.suggestedFilename(for: session)
         guard let target = chooseExportDestination(name, Self.exportMessage(for: session)) else { return }
 
         exportState = .exporting(sessionID: session.id)
+        exportRetryName = nil
         do {
             let result = try await exporter.export(session, from: destination, to: target)
             exportState = .exported(sessionID: session.id, result: result)
         } catch {
+            let canTryAgain = (error as? TranscriptExportError)?.canTryAgain ?? true
+            exportRetryName = canTryAgain ? target.lastPathComponent : nil
             exportState = .failed(
                 sessionID: session.id,
                 message: (error as? LocalizedError)?.errorDescription
                     ?? TranscriptExportError.writeFailed.errorDescription ?? ""
             )
         }
+    }
+
+    /// Whether the failed export shown for a meeting can be tried again.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: `true` when Try Again is offered.
+    func canRetryExport(_ session: HistorySession) -> Bool {
+        guard case let .failed(id, _) = exportState, id == session.id else { return false }
+        return exportRetryName != nil && canExport(session)
+    }
+
+    /// Asks again where to save a copy after an export failed, offering the
+    /// name that failed. The panel opens where it was last used, so the user
+    /// can free space, unlock a file or replace one and try the same place,
+    /// or choose another. A cancelled panel leaves the failure on screen.
+    ///
+    /// - Parameter session: The meeting whose export failed.
+    func retryExport(of session: HistorySession) async {
+        guard canRetryExport(session) else { return }
+        await exportTranscript(of: session, suggestedName: exportRetryName)
     }
 
     /// Forgets the last export's feedback.

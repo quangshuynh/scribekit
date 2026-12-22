@@ -578,6 +578,49 @@ struct TranscriptExportTests {
 
         model.dismissExportFeedback()
         #expect(model.exportState == .idle)
+        #expect(!model.canRetryExport(session))
+    }
+
+    @Test("Trying again asks again, offering the name that failed, and succeeds once the cause is gone")
+    @MainActor
+    func retryAsksAgainWithTheSameName() async throws {
+        let (model, files, names) = try makeModel(answer: target)
+        files.failWrites(POSIXError(.ENOSPC))
+        await model.load()
+        let session = try #require(model.documents.first { $0.session.status == .completed }?.session)
+
+        await model.exportTranscript(of: session)
+        #expect(model.canRetryExport(session))
+
+        files.clearFaults()
+        await model.retryExport(of: session)
+
+        #expect(names() == ["2026-08-29-closures-walkthrough.md", "copy.md"])
+        guard case .exported = model.exportFeedback(for: session.id) else {
+            Issue.record("Expected an exported state, got \(model.exportState)")
+            return
+        }
+        #expect(!model.canRetryExport(session))
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("A failure that choosing again cannot fix offers no retry")
+    @MainActor
+    func unfixableFailureOffersNoRetry() async throws {
+        let (model, files, _) = try makeModel(answer: target)
+        await model.load()
+        let session = try #require(model.documents.first { $0.session.status == .completed }?.session)
+        // The transcript disappears between the listing and the export.
+        files.removeTranscript(at: session.transcriptURL)
+
+        await model.exportTranscript(of: session)
+
+        guard case let .failed(_, message) = model.exportFeedback(for: session.id) else {
+            Issue.record("Expected a failed state, got \(model.exportState)")
+            return
+        }
+        #expect(message == TranscriptExportError.transcriptMissing.errorDescription)
+        #expect(!model.canRetryExport(session))
     }
 
     @Test("A meeting still being written offers no export and opens no panel")
