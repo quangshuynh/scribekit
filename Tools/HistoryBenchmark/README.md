@@ -53,9 +53,11 @@ sandbox container's temporary directory.
 | --- | --- |
 | `phase.*` | Each kind of work a load does, summed over every meeting: listing, reading and decoding the session record, reading, decoding, hashing and parsing the transcript, reading the review sidecar. |
 | `service.load` | `HistoryService.load`, three runs. |
-| `index.build` | Building `TranscriptSearchIndex`, three runs. |
-| `memory.loadedAndIndexed` | The process footprint while the report and the index are held, less the footprint before the load. |
-| `search.*` | `TranscriptSearch.results`, slowest of five runs after a warm-up, for a rare phrase, a common word, a title fragment, a word that occurs nowhere, a non-ASCII word and an empty query, with and without a capture filter. |
+| `index.build` | Building `TranscriptSearchIndex` on one thread, three runs. |
+| `index.build.concurrent` | Building it as the History screen does, off the main actor over several documents at once, three runs. |
+| `memory.loadedAndIndexed` | The process footprint while the report and the index are held, less the footprint before the loads. It is taken after the three loads and the three one-thread index builds, before the concurrent ones, as it was before they existed, so it compares across revisions. A footprint counts memory the allocator kept from earlier work, so it varies from run to run. |
+| `search.*` | `TranscriptSearch.results`, on one thread, slowest of five runs after a warm-up, for a rare phrase, a common word, a title fragment, a word that occurs nowhere, a non-ASCII word and an empty query, with and without a capture filter. |
+| `search.concurrent.*` | The same queries through `TranscriptSearch.concurrentResults`, as the History screen runs them: off the main actor, over several documents at once. Slowest of five after a warm-up. |
 | `find.*` | Finding a common word in the transcript a linear lookup reaches last. |
 | `model.load` | `HistoryModel.load()`, as the screen runs it, with the longest main-actor stall during it. |
 | `model.typing.*` | Typing a common word into the model's query one character every 30 ms: total time until the results settle on the right answer, time from the last keystroke to that moment, the longest time spent inside the query's setter, and the longest main-actor stall. |

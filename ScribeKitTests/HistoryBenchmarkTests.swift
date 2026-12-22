@@ -224,15 +224,19 @@ struct HistoryBenchmarkTests {
         for run in 1...3 {
             record("index.build run \(run)", ContinuousClock().measure { index = TranscriptSearchIndex(reportValue.documents) })
         }
+        // Sampled here, after the same loads and builds as before the
+        // concurrent build existed, so the figure compares across revisions:
+        // a footprint counts memory the allocator kept from earlier work, and
+        // the concurrent builds below would add theirs.
+        let after = SoakProcessSampler.sample().footprintBytes
+        record("memory.loadedAndIndexed", value: Double(after) - Double(before),
+               note: "footprint delta in bytes, report and index held")
         for run in 1...3 {
             let duration = await ContinuousClock().measure {
                 index = await TranscriptSearchIndex.building(reportValue.documents)
             }
             record("index.build.concurrent run \(run)", duration)
         }
-        let after = SoakProcessSampler.sample().footprintBytes
-        record("memory.loadedAndIndexed", value: Double(after) - Double(before),
-               note: "footprint delta in bytes, report and index held")
 
         try await measureSearch(index: index, language: language, corpus: corpus, record: record)
 
