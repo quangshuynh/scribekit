@@ -12,11 +12,12 @@ import SwiftUI
 /// transcript preview is text and the actions hand a file to the Finder or to
 /// another application.
 ///
-/// Two things here are the user's own and are written: the notes they type and
-/// the review passages they mark as dealt with. Both go to
-/// `.scribekit/derived.json` through ``DerivedSessionModel`` and reach nothing
-/// else, so the transcript, the recording, the session record and the review
-/// sidecar stay byte-identical however much is written in this pane.
+/// A few things here are the user's own and are written: the notes they type,
+/// the review passages they mark as dealt with, and the name and pin they give
+/// the meeting. All of them go to `.scribekit/derived.json` through
+/// ``DerivedSessionModel`` and reach nothing else, so the transcript, the
+/// recording, the session record and the review sidecar stay byte-identical
+/// however much is written in this pane.
 ///
 /// The pane reads top to bottom in the order of attention: what the meeting
 /// was, anything in it that may need a second listen, the user's notes, then
@@ -113,10 +114,24 @@ struct HistorySessionDetailView: View {
     /// transcript should be read.
     private var heading: some View {
         VStack(alignment: .leading, spacing: Spacing.xSmall) {
-            Text(session.title)
-                .textRole(.pageTitle)
-                .textSelection(.enabled)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+                if session.labels.isPinned {
+                    Image(systemName: "pin.fill")
+                        .foregroundStyle(.secondary)
+                        .help("Pinned")
+                        .accessibilityLabel("Pinned")
+                }
+                Text(session.displayTitle)
+                    .textRole(.pageTitle)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            if session.isRenamed {
+                Text("Recorded as “\(session.title)”")
+                    .textRole(.metadata)
+                    .textSelection(.enabled)
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xSmall) {
                 if let mode = session.knownCaptureMode {
@@ -203,6 +218,32 @@ struct HistorySessionDetailView: View {
                 .help("Show Audio in Finder")
                 .accessibilityHint("Reveal this meeting's audio file in the Finder")
             }
+
+            Button {
+                model.beginRenaming(session)
+            } label: {
+                Label("Rename…", systemImage: "pencil")
+            }
+            .help(model.canLabel(session)
+                  ? "Rename Meeting…"
+                  : "This meeting has no ScribeKit session record to keep a name beside")
+            .accessibilityLabel("Rename Meeting")
+            .accessibilityHint("Give this meeting a name of your own. The transcript and its folder keep "
+                               + "the recorded title.")
+            .disabled(!model.canLabel(session))
+
+            Button {
+                Task { await model.setPinned(!session.labels.isPinned, for: session) }
+            } label: {
+                Label(session.labels.isPinned ? "Unpin" : "Pin",
+                      systemImage: session.labels.isPinned ? "pin.slash" : "pin")
+            }
+            .help(model.canLabel(session)
+                  ? (session.labels.isPinned ? "Unpin Meeting" : "Pin Meeting")
+                  : "This meeting has no ScribeKit session record to keep a pin beside")
+            .accessibilityLabel(session.labels.isPinned ? "Unpin Meeting" : "Pin Meeting")
+            .accessibilityHint("Pinned meetings are listed first when you are not searching")
+            .disabled(!model.canLabel(session))
         }
         .fixedSize()
     }

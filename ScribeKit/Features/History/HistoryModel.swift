@@ -108,6 +108,31 @@ final class HistoryModel {
         }
     }
 
+    /// How meetings are ordered while nothing is being searched for.
+    ///
+    /// Pinned meetings come first in every order. A search lists its results
+    /// by how well they match and ignores this, so changing it while a query
+    /// is on screen changes nothing until the query is cleared.
+    var sortOrder: HistorySortOrder = .newestFirst {
+        didSet {
+            guard sortOrder != oldValue, TranscriptSearch.normalized(query).isEmpty else { return }
+            refreshResults()
+        }
+    }
+
+    /// Why the last rename or pin could not be saved, while the screen is
+    /// still saying so.
+    private(set) var labelFailure: LabelFailure?
+
+    /// A rename or pin that did not happen, and why.
+    struct LabelFailure: Equatable {
+        /// What the user asked for, as a title for the alert.
+        let title: String
+
+        /// What ScribeKit found, and that it changed nothing.
+        let message: String
+    }
+
     /// The sessions ``listedFilter`` admits that match ``listedQuery``, best
     /// match first, or every one it admits when nothing has been typed.
     ///
@@ -387,6 +412,142 @@ final class HistoryModel {
         withDestinationAccess { NSWorkspace.shared.open(url) }
     }
 
+    // MARK: - Names and pins
+
+    /// Whether a meeting can be renamed or pinned.
+    ///
+    /// Only a meeting with a recorded identity can: the derived sidecar that
+    /// holds a name and a pin is checked against that identity on every
+    /// read, and a legacy meeting has none to check it against.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: `true` when Rename and Pin are offered.
+    func canLabel(_ session: HistorySession) -> Bool {
+        session.sessionID != nil
+    }
+
+    /// Gives a meeting a name of the user's choosing, or takes its name away.
+    ///
+    /// Only the meeting's derived sidecar is written. The title in
+    /// `session.json`, the transcript's heading and the folder's name are
+    /// left exactly as they are, and the list and the detail pane go on
+    /// showing the recorded title beside the new name.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting.
+    ///   - name: The new name, or `nil` (or only whitespace) to list the
+    ///     meeting under its recorded title again.
+    /// - Returns: Whether the name was saved.
+    @discardableResult
+    func rename(_ session: HistorySession, to name: String?) async -> Bool {
+        await updateLabels(of: session, failureTitle: "Couldn’t Rename “\(session.displayTitle)”") {
+            await $0.setDisplayName(name)
+        }
+    }
+
+    /// Pins a meeting to the top of the list, or unpins it.
+    ///
+    /// Written as a name is: to the derived sidecar, and nowhere else.
+    ///
+    /// - Parameters:
+    ///   - pinned: Whether the meeting is pinned.
+    ///   - session: The meeting.
+    /// - Returns: Whether the pin was saved.
+    @discardableResult
+    func setPinned(_ pinned: Bool, for session: HistorySession) async -> Bool {
+        let verb = pinned ? "Pin" : "Unpin"
+        return await updateLabels(of: session, failureTitle: "Couldn’t \(verb) “\(session.displayTitle)”") {
+            await $0.setPinned(pinned)
+        }
+    }
+
+    /// Forgets a rename or pin that failed, once the user has read why.
+    func dismissLabelFailure() {
+        labelFailure = nil
+    }
+
+    /// The meeting whose name is being edited, while the rename sheet is up.
+    private(set) var renaming: HistorySession?
+
+    /// Opens the rename sheet for a meeting.
+    ///
+    /// - Parameter session: The meeting to name.
+    func beginRenaming(_ session: HistorySession) {
+        guard canLabel(session) else { return }
+        renaming = session
+    }
+
+    /// Closes the rename sheet without changing anything.
+    func cancelRenaming() {
+        renaming = nil
+    }
+
+    /// Closes the rename sheet and saves the name it settled on.
+    ///
+    /// - Parameter name: The new name, or `nil` for the recorded title.
+    func finishRenaming(_ name: String?) async {
+        guard let session = renaming else { return }
+        renaming = nil
+        await rename(session, to: name)
+    }
+
+    /// Writes a meeting's name or pin and shows the result everywhere the
+    /// meeting is listed.
+    ///
+    /// The selected meeting is changed through ``derived``, which already
+    /// holds its sidecar, so a draft in the notes editor stays a draft and
+    /// its next save does not trip over a revision it never saw. Any other
+    /// meeting is read into an editor of its own for the length of the
+    /// change.
+    ///
+    /// A failure changes nothing on screen but the alert that explains it.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting.
+    ///   - failureTitle: What the alert says if the change cannot be saved.
+    ///   - change: The write, which reports whether it succeeded.
+    /// - Returns: Whether the change was saved.
+    private func updateLabels(
+        of session: HistorySession,
+        failureTitle: String,
+        _ change: (DerivedSessionModel) async -> Bool
+    ) async -> Bool {
+        guard canLabel(session) else { return false }
+        labelFailure = nil
+        let editor: DerivedSessionModel
+        if session.id == selectedSessionID, derived.sessionID == session.sessionID {
+            editor = derived
+        } else {
+            editor = derived.detachedEditor()
+            await editor.load(session, destination: destination)
+        }
+
+        guard await change(editor) else {
+            labelFailure = LabelFailure(title: failureTitle, message: editor.labelFailureMessage)
+            return false
+        }
+        applyLabels(HistoryMeetingLabels(displayName: editor.displayName, isPinned: editor.isPinned), to: session.id)
+        return true
+    }
+
+    /// Shows a meeting's new labels in the listing, the index and the
+    /// results, without reading the folder again.
+    ///
+    /// - Parameters:
+    ///   - labels: The name and pin now on disk.
+    ///   - id: The meeting's directory.
+    private func applyLabels(_ labels: HistoryMeetingLabels, to id: URL) {
+        guard case let .loaded(report) = state else { return }
+        state = .loaded(HistoryReport(
+            documents: report.documents.map { $0.id == id ? $0.labelled(labels) : $0 },
+            problems: report.problems
+        ))
+        index = index.relabelling(id, as: labels)
+        refreshResults()
+    }
+
+    // MARK: - Export
+
     /// Whether an export is being written right now.
     var isExporting: Bool {
         if case .exporting = exportState { return true }
@@ -573,7 +734,11 @@ final class HistoryModel {
         let filter = filter
         let index = index
         if TranscriptSearch.normalized(query).isEmpty {
-            show(TranscriptSearch.results(for: query, in: index, filter: filter), for: query, filter: filter)
+            show(
+                HistoryListOrder.arranged(TranscriptSearch.results(for: query, in: index, filter: filter), by: sortOrder),
+                for: query,
+                filter: filter
+            )
             return
         }
 

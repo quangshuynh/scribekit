@@ -97,6 +97,10 @@ nonisolated enum LayoutMetrics {
 
     /// The tallest the list of unreadable sessions grows before it scrolls.
     static let problemsListMaxHeight: CGFloat = 160
+
+    /// The width of the sheet that names a meeting: room for a long name
+    /// without the sheet outgrowing a narrow window.
+    static let renameSheetWidth: CGFloat = 420
 }
 
 /// How strongly a tinted surface shows its tint.

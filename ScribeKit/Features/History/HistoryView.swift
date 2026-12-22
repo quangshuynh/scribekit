@@ -23,6 +23,12 @@ struct HistoryView: View {
     @State private var searchFocus = HistorySearchFocus()
     @FocusState private var searchFieldFocused: Bool
 
+    /// How the list is ordered while nothing is searched for, remembered
+    /// between launches. A preference about the window, not about any
+    /// meeting, so it is kept in the application's defaults and never in the
+    /// save folder.
+    @AppStorage("HistorySortOrder") private var sortOrder = HistorySortOrder.newestFirst
+
     /// Creates the screen.
     ///
     /// - Parameters:
@@ -50,6 +56,25 @@ struct HistoryView: View {
         }
         .task { await model.load() }
         .focusedSceneValue(\.historySearchFocus, searchFocus)
+        .onChange(of: sortOrder, initial: true) { _, order in
+            model.sortOrder = order
+        }
+        .sheet(item: renamingBinding) { session in
+            RenameMeetingSheet(
+                session: session,
+                onRename: { name in Task { await model.finishRenaming(name) } },
+                onCancel: { model.cancelRenaming() }
+            )
+        }
+        .alert(
+            model.labelFailure?.title ?? "",
+            isPresented: labelFailureBinding,
+            presenting: model.labelFailure
+        ) { _ in
+            Button("OK") { model.dismissLabelFailure() }
+        } message: { failure in
+            Text(failure.message)
+        }
         .onChange(of: searchFocus.requestCount) { _, _ in
             searchFieldFocused = true
         }
@@ -239,7 +264,12 @@ struct HistoryView: View {
     private func row(for result: HistorySearchResult) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xSmall) {
-                Text(result.session.title)
+                if result.session.labels.isPinned {
+                    Image(systemName: "pin.fill")
+                        .imageScale(.small)
+                        .foregroundStyle(.secondary)
+                }
+                Text(result.session.displayTitle)
                     .textRole(.groupTitle)
                     .lineLimit(1)
                 Spacer(minLength: Spacing.xSmall)
@@ -269,6 +299,29 @@ struct HistoryView: View {
         .padding(.vertical, Spacing.xSmall)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(result.accessibilityDescription(date: Self.dateDescription(for: result.session)))
+        .contextMenu { rowMenu(for: result.session) }
+    }
+
+    /// What a meeting's row offers on a secondary click.
+    ///
+    /// The same actions the detail pane and the menu bar offer, for a
+    /// meeting that need not be the selected one.
+    ///
+    /// - Parameter session: The meeting.
+    @ViewBuilder
+    private func rowMenu(for session: HistorySession) -> some View {
+        if model.canLabel(session) {
+            Button(session.labels.isPinned ? "Unpin" : "Pin") {
+                Task { await model.setPinned(!session.labels.isPinned, for: session) }
+            }
+            Button("Rename…") {
+                model.beginRenaming(session)
+            }
+            Divider()
+        }
+        Button("Show in Finder") {
+            model.showInFinder(session.transcriptURL)
+        }
     }
 
     /// A meeting's status as a word, with a symbol in its tone.
@@ -285,6 +338,7 @@ struct HistoryView: View {
             Text(countDescription)
                 .textRole(.metadata)
             Spacer()
+            sortMenu
             Button {
                 Task { await model.load() }
             } label: {
@@ -298,6 +352,50 @@ struct HistoryView: View {
         }
         .padding(.horizontal, Spacing.medium)
         .padding(.vertical, Spacing.small)
+    }
+
+    /// How the list is ordered while nothing is being searched for.
+    ///
+    /// Withdrawn while a query is typed: search results are listed by how
+    /// well they match, and a sort that silently did nothing would mislead.
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $sortOrder) {
+                ForEach(HistorySortOrder.allCases) { order in
+                    Text(order.displayName).tag(order)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .disabled(!TranscriptSearch.normalized(model.query).isEmpty)
+        .help(TranscriptSearch.normalized(model.query).isEmpty
+              ? "Sort Meetings"
+              : "Search results are listed by how well they match")
+        .accessibilityLabel("Sort meetings")
+        .accessibilityValue(sortOrder.displayName)
+        .accessibilityHint("Pinned meetings stay at the top in every order")
+    }
+
+    /// The rename sheet's presentation, driven by the model.
+    private var renamingBinding: Binding<HistorySession?> {
+        Binding(
+            get: { model.renaming },
+            set: { if $0 == nil { model.cancelRenaming() } }
+        )
+    }
+
+    /// Whether a failed rename or pin is being explained.
+    private var labelFailureBinding: Binding<Bool> {
+        Binding(
+            get: { model.labelFailure != nil },
+            set: { if !$0 { model.dismissLabelFailure() } }
+        )
     }
 
     /// How many meetings are listed, and how many the folder holds.
