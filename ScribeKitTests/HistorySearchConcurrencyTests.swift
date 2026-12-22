@@ -14,8 +14,9 @@ import Testing
 struct HistorySearchConcurrencyTests {
 
     /// Queries chosen to reach every path matching takes: folded ASCII bytes,
-    /// Unicode-aware comparison, case, canonical equivalence, ligatures and
-    /// sharp s, runs of whitespace, titles, sources and capture modes.
+    /// the keys of text outside ASCII, `String.range(of:options:)` for text
+    /// with no keys, case, canonical equivalence, ligatures and sharp s, runs
+    /// of whitespace, titles, sources and capture modes.
     static let queries = [
         "", "   ", "e", "é", "ss", "ß", "fi", "deployment", "DEPLOYMENT", "Déploiement", "déploiement",
         "  deployment   checklist ", "zephyr migration checklist", "migration zéphyr", "MIGRATION ZÉPHYR",

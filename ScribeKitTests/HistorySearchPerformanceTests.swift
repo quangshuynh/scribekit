@@ -42,20 +42,37 @@ private nonisolated enum SyntheticCorpus {
     /// - Parameters:
     ///   - meeting: Which meeting, which seeds its words.
     ///   - spanCount: How many spans it has.
+    ///   - language: The language spoken. English is this corpus's own
+    ///     vocabulary; French is ``HistoryCorpus``'s, where most spans hold an
+    ///     accented character.
     /// - Returns: The spans, as the parser would produce them.
-    static func spans(meeting: Int, spanCount: Int) -> [TranscriptSpan] {
-        var generator = Generator(state: UInt64(meeting) &* 2_654_435_761 &+ 97)
-        return (0..<spanCount).map { index in
-            var words = (0..<(18 + generator.next(14))).map { _ in vocabulary[generator.next(vocabulary.count)] }
-            words[0] = words[0].capitalized
-            if meeting == 137, index == spanCount / 2 { words += ["the", "zephyr", "migration", "checklist"] }
+    static func spans(meeting: Int, spanCount: Int, language: HistoryCorpus.Language = .english) -> [TranscriptSpan] {
+        let texts: [String]
+        switch language {
+        case .english:
+            var generator = Generator(state: UInt64(meeting) &* 2_654_435_761 &+ 97)
+            texts = (0..<spanCount).map { index in
+                var words = (0..<(18 + generator.next(14))).map { _ in vocabulary[generator.next(vocabulary.count)] }
+                words[0] = words[0].capitalized
+                if meeting == 137, index == spanCount / 2 { words += ["the", "zephyr", "migration", "checklist"] }
+                return words.joined(separator: " ") + "."
+            }
+        case .french:
+            texts = HistoryCorpus.spanTexts(
+                meeting: meeting,
+                count: spanCount,
+                options: HistoryCorpus.Options(meetings: 1, spansPerMeeting: spanCount, language: .french),
+                includesRarePhrase: meeting == 137
+            )
+        }
+        return texts.enumerated().map { index, text in
             let seconds = index * 15
             let clock = String(format: "%d:%02d:%02d AM", 9 + seconds / 3_600, (seconds / 60) % 60, seconds % 60)
             return TranscriptSpan(
                 index: index,
                 clock: clock,
                 heading: String(clock.prefix(clock.count - 6)) + " AM",
-                text: words.joined(separator: " ") + "."
+                text: text
             )
         }
     }
@@ -65,13 +82,18 @@ private nonisolated enum SyntheticCorpus {
     /// - Parameters:
     ///   - meetings: How many meetings.
     ///   - spansPerMeeting: How many spans each has.
+    ///   - language: The language spoken.
     /// - Returns: The documents History would hold after a load.
-    static func documents(meetings: Int, spansPerMeeting: Int) -> [TranscriptSearchDocument] {
+    static func documents(
+        meetings: Int,
+        spansPerMeeting: Int,
+        language: HistoryCorpus.Language = .english
+    ) -> [TranscriptSearchDocument] {
         let root = URL(filePath: "/Users/example/Meetings", directoryHint: .isDirectory)
         return (0..<meetings).map { meeting in
             let directory = root.appending(path: String(format: "meeting-%04d", meeting), directoryHint: .isDirectory)
             let mode: CaptureMode = meeting.isMultiple(of: 2) ? .applications : .microphone
-            let spans = spans(meeting: meeting, spanCount: spansPerMeeting)
+            let spans = spans(meeting: meeting, spanCount: spansPerMeeting, language: language)
             let started = TranscriptFixture.startedAt.addingTimeInterval(Double(meeting) * 86_400)
             let session = HistorySession(
                 directory: directory,
@@ -81,7 +103,7 @@ private nonisolated enum SyntheticCorpus {
                 startedAt: started,
                 endedAt: started.addingTimeInterval(3_600),
                 sourceNames: [mode == .microphone ? "Microphone (MacBook Air Microphone)" : "Zoom"],
-                localeIdentifier: "en-US",
+                localeIdentifier: language == .english ? "en-US" : "fr-FR",
                 transcriptURL: SessionArtifactLayout(directory: directory).transcriptURL,
                 transcript: SessionFileInfo(byteCount: spans.reduce(0) { $0 + $1.text.utf8.count }, modifiedAt: started),
                 audioRetention: AudioRetentionMode.none,
@@ -135,22 +157,25 @@ struct HistorySearchPerformanceTests {
         String(format: "%.2f", Double(duration.components.attoseconds) / 1e15 + Double(duration.components.seconds) * 1e3)
     }
 
-    @Test("A keystroke's search over 200 one-hour meetings, with and without a filter")
-    func searchTwoHundredMeetings() {
-        let documents = SyntheticCorpus.documents(meetings: 200, spansPerMeeting: 240)
+    /// One search the keystroke budget is held to.
+    private typealias SearchCase = (label: String, query: String, filter: HistoryCaptureFilter, expected: Int?)
+
+    /// Runs each case over an index of the documents, checks the result
+    /// counts that are known, and prints its timing.
+    ///
+    /// - Parameters:
+    ///   - documents: The meetings to search.
+    ///   - cases: The searches.
+    ///   - language: Named in what is printed.
+    /// - Returns: The slowest case's slowest run.
+    private func slowestSearch(
+        over documents: [TranscriptSearchDocument],
+        cases: [SearchCase],
+        language: String
+    ) -> Duration {
         let bytes = documents.reduce(0) { $0 + $1.session.transcript.byteCount }
         let indexing = ContinuousClock().measure { _ = TranscriptSearchIndex(documents) }
         let index = TranscriptSearchIndex(documents)
-
-        let cases: [(label: String, query: String, filter: HistoryCaptureFilter, expected: Int?)] = [
-            ("phrase in one meeting", "zephyr migration", .all, 1),
-            ("phrase in one meeting, Microphone", "zephyr migration", .microphone, 1),
-            ("common word", "deployment", .all, nil),
-            ("common word, App Audio", "deployment", .applications, nil),
-            ("title fragment", "sync 19", .all, nil),
-            ("no match", "xylophone", .all, 0),
-            ("no query, Microphone", "", .microphone, 100)
-        ]
 
         var worst = Duration.zero
         for testCase in cases {
@@ -158,11 +183,47 @@ struct HistorySearchPerformanceTests {
             if let expected = testCase.expected { #expect(results.count == expected, "\(testCase.label)") }
             let duration = slowest { _ = TranscriptSearch.results(for: testCase.query, in: index, filter: testCase.filter) }
             worst = max(worst, duration)
-            print("PERF search [\(isOptimised ? "optimised" : "debug")] \(testCase.label): \(milliseconds(duration)) ms")
+            print("PERF search [\(isOptimised ? "optimised" : "debug")] \(language), \(testCase.label): "
+                  + "\(milliseconds(duration)) ms")
         }
-        print("PERF corpus: 200 meetings, \(documents.reduce(0) { $0 + $1.spans.count }) spans, \(bytes) bytes; "
+        print("PERF corpus: \(language), \(documents.count) meetings, "
+              + "\(documents.reduce(0) { $0 + $1.spans.count }) spans, \(bytes) bytes; "
               + "index built in \(milliseconds(indexing)) ms")
+        return worst
+    }
 
+    @Test("A keystroke's search over 200 one-hour meetings, with and without a filter")
+    func searchTwoHundredMeetings() {
+        let worst = slowestSearch(
+            over: SyntheticCorpus.documents(meetings: 200, spansPerMeeting: 240),
+            cases: [
+                ("phrase in one meeting", "zephyr migration", .all, 1),
+                ("phrase in one meeting, Microphone", "zephyr migration", .microphone, 1),
+                ("common word", "deployment", .all, nil),
+                ("common word, App Audio", "deployment", .applications, nil),
+                ("title fragment", "sync 19", .all, nil),
+                ("no match", "xylophone", .all, 0),
+                ("no query, Microphone", "", .microphone, 100)
+            ],
+            language: "English"
+        )
+        #expect(worst < (isOptimised ? Self.searchBudget : Self.debugGuard))
+    }
+
+    @Test("A keystroke's search over 200 one-hour French meetings, accented words included")
+    func searchTwoHundredFrenchMeetings() {
+        let worst = slowestSearch(
+            over: SyntheticCorpus.documents(meetings: 200, spansPerMeeting: 240, language: .french),
+            cases: [
+                ("phrase in one meeting", "migration zéphyr", .all, 1),
+                ("phrase in one meeting, Microphone", "migration zéphyr", .microphone, 1),
+                ("common word", "déploiement", .all, nil),
+                ("common word, App Audio", "déploiement", .applications, nil),
+                ("word with an accent", "été", .all, nil),
+                ("no match", "xylophone", .all, 0)
+            ],
+            language: "French"
+        )
         #expect(worst < (isOptimised ? Self.searchBudget : Self.debugGuard))
     }
 

@@ -226,23 +226,39 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
 /// away at any moment without losing anything, and the user's files remain the
 /// only authority on what a meeting contains.
 ///
-/// What it precomputes is one thing: the lower-cased ASCII bytes of each span,
-/// for the spans that are pure ASCII. Case-insensitive comparison through
+/// What it precomputes is one thing: each span's text as bytes that can be
+/// compared directly. Case-insensitive comparison through
 /// `String.range(of:options:)` was measured at roughly 140 ms per megabyte of
 /// transcript in a debug build, which a search field cannot afford on every
-/// keystroke; matching folded bytes is about fifteen times faster. Spans that
-/// are not pure ASCII keep no folded form and are matched through Unicode-aware
-/// comparison instead, because ASCII folding would be the wrong answer for
-/// them and byte offsets would not be character offsets.
+/// keystroke. Matching folded bytes is about fifteen times faster.
+///
+/// A pure-ASCII span keeps its lower-cased bytes, where a byte offset is a
+/// character offset. A span outside ASCII keeps the key of each character, as
+/// ``TranscriptSearchFolding`` defines it: one scalar per character, so a
+/// position becomes a character offset by counting the scalars before it.
+/// The few spans with a character that has no key keep no folded form and are
+/// matched through `String.range(of:options:)` instead, which is the answer
+/// the keys reproduce everywhere else.
 nonisolated struct TranscriptSearchIndex: Sendable {
+
+    /// A span's text as search compares it on bytes.
+    enum FoldedSpan: Sendable {
+        /// A pure-ASCII span: its bytes with `A`–`Z` lowered and tabs and line
+        /// breaks made spaces, one byte per character.
+        case ascii([UInt8])
+
+        /// A span outside ASCII whose every character has a key: the UTF-8
+        /// of each key, one scalar per character.
+        case keys([UInt8])
+    }
 
     /// One document with its spans prepared for matching.
     fileprivate struct Entry: Sendable {
         let document: TranscriptSearchDocument
 
-        /// The lower-cased ASCII bytes of each span, in span order, or `nil`
-        /// for a span that is not pure ASCII.
-        let folded: [[UInt8]?]
+        /// Each span's folded form, in span order, or `nil` for a span that
+        /// is matched through `String.range(of:options:)`.
+        let folded: [FoldedSpan?]
     }
 
     private let entries: [Entry]
@@ -255,7 +271,8 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     /// - Parameter documents: The sessions and their text, from
     ///   ``HistoryService``.
     init(_ documents: [TranscriptSearchDocument]) {
-        self.init(documents: documents, entries: documents.map(Self.entry(for:)))
+        var folding = TranscriptSearchFolding()
+        self.init(documents: documents, entries: documents.map { Self.entry(for: $0, folding: &folding) })
     }
 
     private init(documents: [TranscriptSearchDocument], entries: [Entry]) {
@@ -275,13 +292,28 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     @concurrent
     static func building(_ documents: [TranscriptSearchDocument]) async -> TranscriptSearchIndex {
         let runs = BoundedConcurrency.chunks(of: documents, count: BoundedConcurrency.defaultWidth * 4)
-        let entries = await BoundedConcurrency.map(runs) { run in run.map(entry(for:)) }
+        let entries = await BoundedConcurrency.map(runs) { run in
+            var folding = TranscriptSearchFolding()
+            return run.map { entry(for: $0, folding: &folding) }
+        }
         return TranscriptSearchIndex(documents: documents, entries: Array(entries.joined()))
     }
 
     /// One document with the folded form of each of its spans.
-    private static func entry(for document: TranscriptSearchDocument) -> Entry {
-        Entry(document: document, folded: document.spans.map { folded($0.text) })
+    private static func entry(for document: TranscriptSearchDocument, folding: inout TranscriptSearchFolding) -> Entry {
+        Entry(document: document, folded: document.spans.map { foldedSpan($0.text, folding: &folding) })
+    }
+
+    /// A span's text in the form search compares on bytes.
+    ///
+    /// - Parameters:
+    ///   - text: The span's text.
+    ///   - folding: What is known about the scalars met so far.
+    /// - Returns: Its lower-cased bytes when it is pure ASCII, its keys when
+    ///   every character has one, and `nil` otherwise.
+    static func foldedSpan(_ text: String, folding: inout TranscriptSearchFolding) -> FoldedSpan? {
+        if let ascii = folded(text) { return .ascii(ascii) }
+        return folding.keys(of: text).map(FoldedSpan.keys)
     }
 
     /// An empty index, for a screen that has not loaded anything.
@@ -329,7 +361,7 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     /// Runs `body` over each document and the folded form of its spans.
     ///
     /// - Parameter body: Called once per document.
-    fileprivate func forEachEntry(_ body: (TranscriptSearchDocument, [[UInt8]?]) -> Void) {
+    fileprivate func forEachEntry(_ body: (TranscriptSearchDocument, [FoldedSpan?]) -> Void) {
         for entry in entries { body(entry.document, entry.folded) }
     }
 
@@ -424,6 +456,37 @@ nonisolated enum TranscriptSearch {
     /// locale so the same query behaves the same on any Mac.
     private static let matchOptions: String.CompareOptions = [.caseInsensitive]
 
+    /// A query prepared once for matching every span.
+    private struct PreparedQuery: Sendable {
+        /// The trimmed query, as ``normalized(_:)`` gives it.
+        let needle: String
+
+        /// Its folded ASCII bytes, when it is pure ASCII.
+        let ascii: [UInt8]?
+
+        /// Its keys, when every character has one.
+        let keys: [UInt8]?
+
+        /// How many characters it has, which is how many a match spans.
+        let length: Int
+
+        /// Whether a key falls outside ASCII, so that no pure-ASCII span can
+        /// hold a match.
+        let needsMoreThanASCII: Bool
+
+        /// Prepares a query.
+        ///
+        /// - Parameter needle: The trimmed query.
+        init(_ needle: String) {
+            self.needle = needle
+            ascii = TranscriptSearchIndex.folded(needle)
+            var folding = TranscriptSearchFolding()
+            keys = folding.keys(of: needle)
+            length = needle.count
+            needsMoreThanASCII = keys?.contains { $0 >= 0x80 } ?? false
+        }
+    }
+
     /// Runs a query over the loaded transcripts.
     ///
     /// An empty query is not a failed search; it is the absence of one, so
@@ -453,16 +516,11 @@ nonisolated enum TranscriptSearch {
             }
         }
 
-        let foldedNeedle = TranscriptSearchIndex.folded(needle)
+        let query = PreparedQuery(needle)
         var matches: [(result: HistorySearchResult, firstSpan: Int)] = []
         index.forEachEntry { document, folded in
             guard filter.includes(document.session) else { return }
-            guard let match = evaluate(
-                needle,
-                foldedNeedle: foldedNeedle,
-                against: document,
-                folded: folded
-            ) else { return }
+            guard let match = evaluate(query, against: document, folded: folded) else { return }
             matches.append(match)
         }
         return matches.sorted(by: isOrderedBefore).map(\.result)
@@ -493,14 +551,14 @@ nonisolated enum TranscriptSearch {
         let needle = normalized(query)
         guard !needle.isEmpty else { return results(for: query, in: index, filter: filter) }
 
-        let foldedNeedle = TranscriptSearchIndex.folded(needle)
+        let query = PreparedQuery(needle)
         let runs = index.runs(count: BoundedConcurrency.defaultWidth * 4)
         let scored = await BoundedConcurrency.map(runs) { run in
             var found: [(result: HistorySearchResult, firstSpan: Int)] = []
             for entry in run {
                 if Task.isCancelled { break }
                 guard filter.includes(entry.document.session),
-                      let match = evaluate(needle, foldedNeedle: foldedNeedle, against: entry.document, folded: entry.folded)
+                      let match = evaluate(query, against: entry.document, folded: entry.folded)
                 else { continue }
                 found.append(match)
             }
@@ -553,15 +611,17 @@ nonisolated enum TranscriptSearch {
     static func occurrences(
         of query: String,
         in spans: [TranscriptSpan],
-        folded: [[UInt8]?]? = nil
+        folded: [TranscriptSearchIndex.FoldedSpan?]? = nil
     ) -> [TranscriptFindMatch] {
         let needle = normalized(query)
         guard !needle.isEmpty else { return [] }
-        let foldedNeedle = TranscriptSearchIndex.folded(needle)
+        let prepared = PreparedQuery(needle)
+        var folding = TranscriptSearchFolding()
         var found: [TranscriptFindMatch] = []
         for (position, span) in spans.enumerated() {
-            let foldedSpan = folded.map { $0[position] } ?? TranscriptSearchIndex.folded(span.text)
-            for match in matches(of: needle, foldedNeedle: foldedNeedle, in: span, folded: foldedSpan) {
+            let foldedSpan = folded.map { $0[position] }
+                ?? TranscriptSearchIndex.foldedSpan(span.text, folding: &folding)
+            for match in matches(of: prepared, in: span, folded: foldedSpan) {
                 found.append(TranscriptFindMatch(spanIndex: span.index, offset: match.offset, length: match.length))
             }
         }
@@ -571,20 +631,17 @@ nonisolated enum TranscriptSearch {
     /// Scores one document against a query.
     ///
     /// - Parameters:
-    ///   - needle: The trimmed query.
-    ///   - foldedNeedle: Its folded ASCII bytes, or `nil` when the query is
-    ///     not pure ASCII and every span must be matched through Unicode-aware
-    ///     comparison.
+    ///   - query: The prepared query.
     ///   - document: The session and its text.
     ///   - folded: The folded form of each span, from the index.
     /// - Returns: The result and the index of the first matching span, or
     ///   `nil` when nothing matched.
     private static func evaluate(
-        _ needle: String,
-        foldedNeedle: [UInt8]?,
+        _ query: PreparedQuery,
         against document: TranscriptSearchDocument,
-        folded: [[UInt8]?]
+        folded: [TranscriptSearchIndex.FoldedSpan?]
     ) -> (result: HistorySearchResult, firstSpan: Int)? {
+        let needle = query.needle
         let titleKind = [document.session.labels.displayName, document.session.title]
             .compactMap { $0.flatMap { Self.titleKind(needle, title: $0) } }
             .min()
@@ -593,7 +650,7 @@ nonisolated enum TranscriptSearch {
         var excerpt: TranscriptExcerpt?
         var firstSpan = Int.max
         for (position, span) in document.spans.enumerated() {
-            for match in matches(of: needle, foldedNeedle: foldedNeedle, in: span, folded: folded[position]) {
+            for match in matches(of: query, in: span, folded: folded[position]) {
                 count += 1
                 if excerpt == nil {
                     firstSpan = span.index
@@ -627,37 +684,43 @@ nonisolated enum TranscriptSearch {
 
     /// Every occurrence of a query in one span, as character offsets.
     ///
-    /// A pure-ASCII query in a pure-ASCII span is matched on folded bytes,
-    /// where a byte offset is a character offset. Anything else — a span with
-    /// a character outside ASCII, or a query with one — is matched through
-    /// `String.range(of:options:)`, which is the correct answer for text
-    /// ASCII folding would mishandle.
+    /// A pure-ASCII query in a pure-ASCII span is matched on folded ASCII
+    /// bytes, where a byte offset is a character offset. A span outside ASCII
+    /// is matched on keys when the query and the span both have them, where
+    /// the scalars before a match are the characters before it. A query that
+    /// needs a key outside ASCII has no match in a pure-ASCII span. Anything
+    /// else — a span or a query with a character that has no key — is
+    /// matched through `String.range(of:options:)`, which is the answer the
+    /// keys reproduce.
     ///
     /// - Parameters:
-    ///   - needle: The trimmed query.
-    ///   - foldedNeedle: Its folded ASCII bytes, when it has them.
+    ///   - query: The prepared query.
     ///   - span: The span to search.
-    ///   - folded: The span's folded ASCII bytes, when it has them.
+    ///   - folded: The span's folded form, when it has one.
     /// - Returns: The offset and length of each match, in characters, in the
     ///   order they occur.
     private static func matches(
-        of needle: String,
-        foldedNeedle: [UInt8]?,
+        of query: PreparedQuery,
         in span: TranscriptSpan,
-        folded: [UInt8]?
+        folded: TranscriptSearchIndex.FoldedSpan?
     ) -> [(offset: Int, length: Int)] {
-        var found: [(offset: Int, length: Int)] = []
-
-        if let foldedNeedle, let folded {
-            var from = 0
-            while let offset = TranscriptSearchIndex.firstOccurrence(of: foldedNeedle, in: folded, from: from) {
-                found.append((offset, foldedNeedle.count))
-                from = offset + max(1, foldedNeedle.count)
+        switch folded {
+        case .ascii(let bytes)?:
+            if let ascii = query.ascii {
+                return byteMatches(of: ascii, in: bytes, length: ascii.count, countingScalars: false)
             }
-            return found
+            if query.needsMoreThanASCII { return [] }
+        case .keys(let bytes)?:
+            if let keys = query.keys {
+                return byteMatches(of: keys, in: bytes, length: query.length, countingScalars: true)
+            }
+        case nil:
+            break
         }
 
+        var found: [(offset: Int, length: Int)] = []
         let text = span.text
+        let needle = query.needle
         var searchStart = text.startIndex
         while let range = text.range(of: needle, options: matchOptions, range: searchStart..<text.endIndex, locale: nil) {
             found.append((
@@ -670,6 +733,46 @@ nonisolated enum TranscriptSearch {
             guard searchStart < text.endIndex else { break }
         }
         return found
+    }
+
+    /// Every occurrence of folded bytes in a folded span, as character
+    /// offsets, without overlapping.
+    ///
+    /// - Parameters:
+    ///   - needle: The query's folded bytes.
+    ///   - haystack: The span's folded bytes.
+    ///   - length: How many characters a match spans.
+    ///   - countingScalars: Whether the characters before a position are the
+    ///     scalars before it, for keys, rather than the bytes, for ASCII.
+    /// - Returns: The offset and length of each match, in characters.
+    private static func byteMatches(
+        of needle: [UInt8],
+        in haystack: [UInt8],
+        length: Int,
+        countingScalars: Bool
+    ) -> [(offset: Int, length: Int)] {
+        var found: [(offset: Int, length: Int)] = []
+        var from = 0
+        var characters = 0
+        while let position = TranscriptSearchIndex.firstOccurrence(of: needle, in: haystack, from: from) {
+            characters += countingScalars ? scalarCount(in: haystack, from: from, to: position) : position - from
+            found.append((characters, length))
+            characters += length
+            from = position + needle.count
+        }
+        return found
+    }
+
+    /// How many UTF-8 scalars begin in a range of bytes.
+    ///
+    /// - Parameters:
+    ///   - bytes: Well-formed UTF-8.
+    ///   - start: The first byte counted.
+    ///   - end: The byte after the last.
+    private static func scalarCount(in bytes: [UInt8], from start: Int, to end: Int) -> Int {
+        var count = 0
+        for index in start..<end where bytes[index] & 0xC0 != 0x80 { count += 1 }
+        return count
     }
 
     /// How strongly a query matches a title.
