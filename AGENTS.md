@@ -70,10 +70,10 @@ than the thing it was derived from actually has.
 
 Source material and user-derived state are separate files, and only one side
 is writable. `transcript.md`, retained audio, `session.json` and the
-recogniser's own observations in `review.json` are source: reading a meeting
-back never rewrites them, and a feature that lets the user decide something —
-a note, a mark, whatever a later interval adds — writes its own versioned
-sidecar under `.scribekit/` instead. The boundary is a type rather than a rule:
+recogniser's own observations in `review.json` and `timing.json` are source:
+reading a meeting back never rewrites them, and a feature that lets the user
+decide something — a note, a mark, whatever a later interval adds — writes its
+own versioned sidecar under `.scribekit/` instead. The boundary is a type rather than a rule:
 the protocol History reads through has no write method, the protocol that
 writes derived state can address no source artifact, and a failed derived write
 therefore cannot damage one. Such a sidecar is refused rather than overwritten

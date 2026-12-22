@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Export formats and reliable exports
+
+- **Export in another format.** The export save panel has a **Format** menu:
+  **Markdown (Exact Copy)**, chosen to begin with, Plain Text, JSON, SubRip
+  (`.srt`) and WebVTT (`.vtt`). Every format is made from one read of the
+  transcript, and a passage's words are never reflowed, corrected or
+  summarised. A name you gave the meeting is written labelled as yours.
+- **Passage timing.** A meeting that closes now records where each passage
+  starts and ends in its captured audio, once, in `.scribekit/timing.json`.
+  Subtitles are offered only when those times pass every check against a
+  verified transcript; otherwise SubRip and WebVTT are dimmed with the reason,
+  and a JSON export leaves the times out and says why. No time is worked out
+  from the transcript's clock times. Meetings recorded before this have none.
+- **Exports are staged, checked and published in one step.** An export is
+  written to a staging folder on the destination's disk, read back and
+  compared, then moved into place and compared again, so the destination holds
+  either the whole export or what it held before. A full disk, a location
+  ScribeKit may not write to, a read-only disk, a locked file or a file that
+  appeared after you chose the location is reported, and nothing is written.
+- **Try Again…** follows an export that failed for a reason that may clear,
+  with the same name and format.
+
 ### Naming, pinning and sorting meetings
 
 - **Rename a meeting.** **Rename…** (⇧⌘R) gives a meeting a name of your own.

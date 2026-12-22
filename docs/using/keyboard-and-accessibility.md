@@ -65,8 +65,13 @@ and the menus cannot disagree about what is currently possible.
 - **Show in Transcript** on a flagged review passage moves the preview to it
   and moves VoiceOver to that passage.
 - **Export…** sits with the other file actions and is reached with Tab when
-  Keyboard navigation is on; it opens a standard save panel. Whether the copy
-  was saved, or why not, is announced and stays on screen under the actions
+  Keyboard navigation is on; it opens a standard save panel, which saves the
+  exact copy unless another format is chosen in its **Format** menu, reached
+  with Tab like the panel's other controls. A subtitle format the meeting
+  cannot support is dimmed, and the reason is shown beneath the menu — see
+  [Exporting a transcript](history-and-search.md#exporting-a-transcript).
+  Whether the file was saved, or why not — including why a meeting cannot be
+  exported as subtitles — is announced and stays on screen under the actions
   with **Show in Finder** and **Dismiss**, so the result does not depend on
   noticing it appear.
 - On the Meeting screen, the microphone **Input** is a standard pop-up button.

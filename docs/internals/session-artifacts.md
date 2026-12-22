@@ -11,6 +11,7 @@ A session is laid out as a directory named from its date and title:
     .scribekit/
       session.json
       review.json     # written when there is anything to review
+      timing.json     # written once, when the meeting closes
       derived.json    # written when you write a note or a mark
 ```
 
@@ -29,6 +30,7 @@ writable.
 | `audio.caf` / `audio.m4a` | Source | The meeting, as it runs |
 | [`.scribekit/session.json`](../reference/session-metadata.md) | Source | The meeting, before it starts and after it closes |
 | [`.scribekit/review.json`](../reference/review-metadata.md) | Source | The meeting, once, after the transcript closed |
+| [`.scribekit/timing.json`](../reference/passage-timing.md) | Source | The meeting, once, after the transcript closed |
 | [`.scribekit/derived.json`](../reference/derived-metadata.md) | Derived | You, through notes and reviewed marks |
 
 Reading a meeting back never rewrites source material. A feature that lets you

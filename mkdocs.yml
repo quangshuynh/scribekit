@@ -138,5 +138,6 @@ nav:
       - Session Metadata: reference/session-metadata.md
       - Review Metadata: reference/review-metadata.md
       - Derived Metadata: reference/derived-metadata.md
+      - Passage Timing: reference/passage-timing.md
       - Limitations: reference/limitations.md
       - Releases: reference/releases.md

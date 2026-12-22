@@ -118,27 +118,79 @@ preview does not show them.
 `transcript.md` wherever you choose in a standard save panel, offered under the
 meeting folder's own name. The copy is the file byte for byte: Markdown,
 Unicode, line endings and timestamps arrive exactly as they are in the
-transcript, with nothing summarised, cleaned up or re-encoded on the way.
+transcript, with nothing summarised, cleaned up or re-encoded on the way. That
+exact copy is the Markdown export, and it stays the default.
 
-- The copy is written in one atomic step and read back and compared with the
-  transcript before ScribeKit says it was saved. A copy that does not match is
-  removed rather than left to be mistaken for the transcript.
+A finished meeting can also be exported in another format. The save panel has
+a **Format** menu beneath it, with **Markdown (Exact Copy)** chosen to begin
+with, so pressing Return saves the exact copy as before. Choosing another
+format changes the type of file the panel saves, and the extension of its name
+with it. SubRip and WebVTT are dimmed for a meeting that cannot be exported as
+subtitles, and the panel says why before you choose where to save. Plain Text
+and JSON are always offered.
+
+| Format | Extension | What it holds |
+| --- | --- | --- |
+| Markdown (exact copy) | `.md` | `transcript.md`, byte for byte |
+| Plain text | `.txt` | The title, the header's facts as `Key: Value` lines, then each passage: its time as the transcript states it, and its words |
+| JSON | `.json` | The recorded facts — title, identity, start and end, capture mode, sources, language — the transcript's integrity verdict, and each passage's index, clock time, minute heading and words, with its recorded start and end when those pass every check |
+| SubRip | `.srt` | One subtitle per passage, timed by its recorded start and end |
+| WebVTT | `.vtt` | The same, as WebVTT |
+
+- Every format is made from one read of the transcript — the read its
+  integrity verdict comes from — and a passage's words are never reflowed,
+  trimmed, corrected or summarised. Plain text and JSON carry the header and
+  the passages; gap, pause and interruption remarks and the closing block stay
+  in the Markdown. Subtitles change only what their formats cannot hold: a
+  carriage return becomes a line feed, a blank line inside a passage is left
+  out because it would end the subtitle there, and WebVTT writes `&`, `<` and
+  `>` as `&amp;`, `&lt;` and `&gt;`.
+- A name you gave the meeting yourself is written in plain text and JSON
+  labelled as yours, beside the recorded title and never in its place.
+- **Subtitles are timed only by what was measured.** They are possible only for
+  a meeting that recorded each passage's start and end in its captured audio
+  when it closed — see [Passage Timing](../reference/passage-timing.md) — and
+  whose transcript is verified as the file ScribeKit closed. No time is ever
+  worked out from the transcript's clock times, filled in, padded or guessed:
+  when the recorded times are missing, damaged, for another meeting or no
+  longer match the transcript's passages, subtitles are refused with the
+  reason, and nothing is written. Meetings recorded before ScribeKit kept
+  passage times have none. A JSON export of such a meeting is still written,
+  without times, and says why.
+- Subtitle times are the recorded seconds rounded to the millisecond. They
+  count from the first captured frame and leave out time spent paused, so they
+  line up with the meeting's retained recording rather than with the clock.
+- A transcript that is not laid out the way ScribeKit writes one can only be
+  exported as an exact copy: another format chosen for it is refused, with the
+  reason, and nothing is written.
+- Every format is written the same way. The file is first written to a private
+  staging folder on the destination's disk, flushed, read back and compared
+  with what was meant to be written, and only then moved into place in one
+  step, where it is read back and compared once more. The destination holds
+  either the whole export or what it held before: an export that does not
+  match is never left to be mistaken for the real thing, and a file you agreed
+  to replace is kept until its replacement is confirmed wherever the disk can
+  exchange two files in one step.
 - The save panel asks before replacing an existing file. ScribeKit refuses the
   meeting's own transcript as a destination, and anywhere inside a meeting
   folder, so an export can never add to or replace a meeting's own files. A
   copy directly in the save folder, beside the meeting folders, is allowed.
 - A meeting that is still being written cannot be exported until it finishes.
   A transcript that has gone missing or cannot be read is reported, and
-  nothing is written.
-- The result appears under the actions and is announced to VoiceOver: where the
-  copy went, with **Show in Finder**, or why nothing was written. The button is
-  in the Tab order with the other file actions.
+  nothing is written. So is a full disk, a location ScribeKit may not write
+  to, a read-only disk, a locked file, or a file that appeared after you chose
+  the location.
+- The result appears under the actions and is announced to VoiceOver: what was
+  written — an exact copy, or what was made from the transcript and whether
+  passage times were left out — and where, with **Show in Finder**; or why
+  nothing was written. **Try Again…** offers the same name and format. The
+  button is in the Tab order with the other file actions.
 
-Export is local. The copy goes only to the place you chose; ScribeKit does not
+Export is local. The file goes only to the place you chose; ScribeKit does not
 upload it, share it with another service or log anything about it but its
-length. There is deliberately no Share menu, because its destinations — Mail,
-Messages, AirDrop — send the file off the Mac; share the exported copy from the
-Finder if that is what you want.
+format, its length and the outcome. There is deliberately no Share menu,
+because its destinations — Mail, Messages, AirDrop — send the file off the Mac;
+share the exported file from the Finder if that is what you want.
 
 ## Transcript integrity
 

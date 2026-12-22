@@ -35,7 +35,8 @@ are consequences of decisions, and several of them are deliberate.
   voice. See [Speaker Diarization Research](../development/speaker-diarization.md).
 - **No editing, renaming or deleting.** Transcript history is read-only; the
   files are yours to manage in the Finder. Export writes an exact copy of a
-  transcript where you choose, and there is no Share menu, PDF or other format.
+  transcript where you choose, or plain text, JSON or subtitles made from it;
+  there is no Share menu and no PDF.
 - **Integrity checking is evidence, not protection.** The checksum ScribeKit
   records sits beside the transcript in an ordinary file, so editing both makes
   a changed transcript verify. Meetings recorded before checksums existed, and
@@ -155,6 +156,17 @@ See [Microphone Transcription](../using/microphone-transcription.md).
   long the pause lasted. The transcript does.
 - **`Duration` and `Captured` are not derived from each other.** One is the
   meeting's wall-clock length, the other the length of the recording.
+- **Only meetings that recorded passage times can be exported as subtitles.**
+  Each passage's start and end are kept when a meeting closes. A meeting
+  recorded before ScribeKit kept them, or one it never closed, has none, and
+  the transcript's clock times are never used in their place. Nor is a meeting
+  whose transcript has changed since it was closed.
+- **Subtitle times follow the recording, not the clock.** They count from the
+  first captured frame, leave out time spent paused, and are where the
+  recogniser placed the words rather than a measurement of when speech began
+  and ended. Passages after an automatic recogniser restart can be placed late
+  by a short interval that has not been measured. See
+  [Passage Timing](passage-timing.md#where-it-is-inexact-honestly).
 
 ## Audio files
 
