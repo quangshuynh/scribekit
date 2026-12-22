@@ -214,6 +214,33 @@ struct TranscriptDocumentTests {
         #expect(document.spans.map(\.text) == [text, "And then we moved on."])
     }
 
+    @Test("A blank line inside recognised text ends a paragraph, not the passage", arguments: [
+        "First part.\n\nSecond part.",
+        "One.\n\n\nTwo.\nThree.",
+        "Intro.\n\n> quoted the memo back at us",
+        "Intro.\n\n# not a heading"
+    ])
+    func blankLineInsideAPassageKeepsItsWords(text: String) throws {
+        let markdown = TranscriptFixture.transcript(texts: [text, "And then we moved on."], includesGap: true)
+
+        let document = TranscriptDocument.parse(markdown)
+
+        #expect(document.spans.map(\.text) == [text, "And then we moved on."])
+    }
+
+    @Test("A passage's words stop at the structure after them: a remark, the closing block, a notice")
+    func continuationStopsAtStructure() throws {
+        let markdown = TranscriptFixture.transcript(
+            texts: ["First part.\n\nSecond part."],
+            includesGap: true,
+            includesInterruption: true
+        )
+
+        let document = TranscriptDocument.parse(markdown)
+
+        #expect(document.spans.map(\.text) == ["First part.\n\nSecond part."])
+    }
+
     @Test("A transcript with no speech in it is still a transcript")
     func emptyTranscriptIsRecognised() throws {
         let markdown = TranscriptFixture.transcript(texts: [])

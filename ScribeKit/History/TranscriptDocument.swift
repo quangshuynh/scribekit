@@ -257,6 +257,12 @@ nonisolated struct TranscriptDocument: Equatable, Sendable {
     /// Reads the transcript body: minute headings, finalised spans, and the
     /// structural remarks between them.
     ///
+    /// A span's text runs from the line after its clock to the next line
+    /// ScribeKit writes as structure: a clock, a heading, a remark, a rule or
+    /// a label. Recognised text can hold a blank line of its own, which ends
+    /// a Markdown paragraph but not the passage, so the words after it stay
+    /// the passage's, with the blank lines between kept.
+    ///
     /// - Parameters:
     ///   - lines: The document's lines.
     ///   - start: The first line after the transcript heading.
@@ -289,14 +295,42 @@ nonisolated struct TranscriptDocument: Equatable, Sendable {
                 index += 1
             }
             guard !paragraph.isEmpty else { continue }
+            var text = paragraph.joined(separator: "\n")
+            while true {
+                var next = index
+                while next < lines.count, lines[next].isBlank { next += 1 }
+                guard next > index, next < lines.count, continuesSpan(lines[next]) else { break }
+                let blankLines = next - index
+                var continuation: [String] = []
+                while next < lines.count, !lines[next].isBlank {
+                    continuation.append(lines[next])
+                    next += 1
+                }
+                text += String(repeating: "\n", count: blankLines + 1) + continuation.joined(separator: "\n")
+                index = next
+            }
             spans.append(TranscriptSpan(
                 index: spans.count,
                 clock: clock,
                 heading: heading,
-                text: paragraph.joined(separator: "\n")
+                text: text
             ))
         }
         return spans
+    }
+
+    /// Whether a line after a blank line is more of a span's words, rather
+    /// than the structure ScribeKit writes around spans: a clock, a minute
+    /// heading, a remark (`> **`), the rule before the closing block or an
+    /// interruption notice, or one of the closing block's labels.
+    ///
+    /// - Parameter line: The first line after one or more blank lines.
+    /// - Returns: `true` when the line continues the span before it.
+    private static func continuesSpan(_ line: String) -> Bool {
+        if spanClock(line) != nil || minuteHeading(line) != nil { return false }
+        if line.hasPrefix("> **") || line == "---" { return false }
+        if line.hasPrefix("**"), line.dropFirst(2).contains(":**") { return false }
+        return true
     }
 
     /// The meeting title a `# ` heading carries.
