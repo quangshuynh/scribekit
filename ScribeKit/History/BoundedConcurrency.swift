@@ -17,16 +17,35 @@ import Foundation
 /// exactly what it would have assembled doing the work one item at a time.
 ///
 /// The width is bounded, never a task per item at once: at most one task per
-/// active processor, and never more than ``maximumWidth``.
+/// active processor less ``reservedProcessors``, and never more than
+/// ``maximumWidth``.
+///
+/// The tasks run on Swift's shared cooperative pool, which has a thread per
+/// processor, and a load's reads block their thread while the disk answers.
+/// Leaving two threads out keeps a slow read — a file the system has to fetch
+/// back from iCloud, say — from holding every thread the rest of the app
+/// needs, a meeting's transcription among it.
 nonisolated enum BoundedConcurrency {
 
     /// The most tasks run at once, however many processors there are.
     static let maximumWidth = 8
 
-    /// How many tasks run at once on this Mac: one per active processor, at
-    /// most ``maximumWidth``.
+    /// How many of the pool's threads are left for the rest of the app.
+    static let reservedProcessors = 2
+
+    /// How many tasks run at once on this Mac: one per active processor
+    /// less ``reservedProcessors``, at least one and at most
+    /// ``maximumWidth``.
     static var defaultWidth: Int {
-        max(1, min(ProcessInfo.processInfo.activeProcessorCount, maximumWidth))
+        width(forProcessors: ProcessInfo.processInfo.activeProcessorCount)
+    }
+
+    /// How many tasks run at once on a Mac with this many active processors.
+    ///
+    /// - Parameter processors: The active processor count.
+    /// - Returns: The width ``defaultWidth`` gives there.
+    static func width(forProcessors processors: Int) -> Int {
+        max(1, min(processors - reservedProcessors, maximumWidth))
     }
 
     /// Transforms every element, at most `width` at a time, and returns the

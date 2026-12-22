@@ -112,6 +112,55 @@ struct HistoryLoadConcurrencyTests {
         #expect(model.results.map(\.session.title) == ["Retro", "Planning", "Standup", "Closures Walkthrough"])
         #expect(!model.isLoading)
     }
+
+    @Test("Two of the cooperative pool's threads are left for the rest of the app",
+          arguments: [(1, 1), (2, 1), (3, 1), (4, 2), (8, 6), (10, 8), (16, 8)])
+    func widthLeavesThreadsFree(processors: Int, width: Int) {
+        #expect(BoundedConcurrency.width(forProcessors: processors) == width)
+        #expect(BoundedConcurrency.defaultWidth
+            == BoundedConcurrency.width(forProcessors: ProcessInfo.processInfo.activeProcessorCount))
+    }
+
+    @MainActor
+    @Test("A load cancelled before it reads anything reads no transcript and reports the cancellation")
+    func cancelledLoadReadsNothing() async throws {
+        let store = try fixture.makeStore()
+        let service = HistoryService(store: store, access: FakeSecurityScopedAccess())
+
+        let load = Task { try await service.load(fixture.destination) }
+        load.cancel()
+
+        await #expect(throws: CancellationError.self) { try await load.value }
+        #expect(store.readCount == 0)
+    }
+
+    @MainActor
+    @Test("A pin written while the folder is being read is still shown once the read is in")
+    func labelWrittenDuringLoadIsKept() async throws {
+        let store = GatedHistoryStore(try fixture.makeStore())
+        let model = HistoryModel(
+            service: HistoryService(store: store, access: FakeSecurityScopedAccess()),
+            saveLocation: StaticSaveLocation(fixture.destination),
+            derived: DerivedSessionModel(
+                service: DerivedSessionService(store: FakeDerivedSessionStore(), access: FakeSecurityScopedAccess())
+            )
+        )
+        await model.load()
+        let oldest = try #require(model.results.last?.session)
+
+        store.holdNextTranscriptRead()
+        let reload = Task { await model.load() }
+        try await store.waitUntilHolding()
+        // The store the read uses never sees this write, as a read that got
+        // to the sidecar first would not.
+        #expect(await model.setPinned(true, for: oldest))
+        store.release()
+        await reload.value
+
+        #expect(model.document(for: oldest.id)?.session.labels.isPinned == true)
+        #expect(model.results.first?.session.id == oldest.id)
+        #expect(model.labelFailure == nil)
+    }
 }
 
 /// A store whose next transcript read can be held until the test lets it go,

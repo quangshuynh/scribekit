@@ -156,7 +156,7 @@ struct HistoryBenchmarkTests {
         let configuration = try #require(Self.configuration)
         var report: [Measurement] = []
         let build = isOptimised ? "optimised" : "debug"
-        print("BENCH label=\(configuration.label) build=\(build) cores=\(ProcessInfo.processInfo.activeProcessorCount)")
+        print("BENCH label=\(configuration.label) build=\(build) cores=\(ProcessInfo.processInfo.activeProcessorCount) width=\(BoundedConcurrency.defaultWidth)")
 
         for language in configuration.languages {
             for scale in configuration.scales {

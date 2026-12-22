@@ -235,6 +235,14 @@ final class HistoryModel {
     /// cannot replace the later one's listing with an older one.
     private var loadGeneration = 0
 
+    /// The read of the save folder under way, cancelled when a later load
+    /// replaces it so that two reads never share the processor.
+    private var folderRead: Task<Bool, Never>?
+
+    /// Names and pins written while the folder was being read, which that
+    /// read may have missed; applied to its listing once it is in.
+    private var labelsWrittenDuringLoad: [URL: HistoryMeetingLabels] = [:]
+
     /// Changes to names and pins take turns, so that one asked for while
     /// another is still being written starts from what that one wrote.
     private let labelTurns = SerialTurns()
@@ -318,13 +326,19 @@ final class HistoryModel {
     func load() async {
         loadGeneration += 1
         let generation = loadGeneration
+        folderRead?.cancel()
+        labelsWrittenDuringLoad = [:]
         player.stop()
         cancelSearch()
         state = .loading
         index = .empty
         results = []
 
-        guard await readFolder(generation: generation) else { return }
+        let read = Task { await readFolder(generation: generation) }
+        folderRead = read
+        guard await read.value else { return }
+        folderRead = nil
+        reapplyLabelsWrittenDuringLoad()
         refreshResults()
         await selectSession(selectedSessionID)
     }
@@ -340,7 +354,8 @@ final class HistoryModel {
     /// - Parameter generation: The load this read belongs to.
     /// - Returns: `false` when a later load started while this one was
     ///   reading, in which case nothing was changed and the later load owns
-    ///   the screen.
+    ///   the screen. That load cancels this read, which stops reading
+    ///   meeting folders it has not reached yet.
     private func readFolder(generation: Int) async -> Bool {
         let folder: URL?
         do {
@@ -579,17 +594,35 @@ final class HistoryModel {
     /// Shows a meeting's new labels in the listing, the index and the
     /// results, without reading the folder again.
     ///
+    /// While the folder is being read there is no listing to change, and the
+    /// read under way may have found the sidecar as it was before this
+    /// write; the labels are kept and applied to that read's listing once it
+    /// is in.
+    ///
     /// - Parameters:
     ///   - labels: The name and pin now on disk.
     ///   - id: The meeting's directory.
     private func applyLabels(_ labels: HistoryMeetingLabels, to id: URL) {
-        guard case let .loaded(report) = state else { return }
+        guard case let .loaded(report) = state else {
+            if case .loading = state { labelsWrittenDuringLoad[id] = labels }
+            return
+        }
         state = .loaded(HistoryReport(
             documents: report.documents.map { $0.id == id ? $0.labelled(labels) : $0 },
             problems: report.problems
         ))
         index = index.relabelling(id, as: labels)
         refreshResults()
+    }
+
+    /// Applies the names and pins written while the folder was being read to
+    /// the listing that read produced.
+    private func reapplyLabelsWrittenDuringLoad() {
+        let written = labelsWrittenDuringLoad
+        labelsWrittenDuringLoad = [:]
+        for (id, labels) in written where document(for: id).map({ $0.session.labels != labels }) ?? false {
+            applyLabels(labels, to: id)
+        }
     }
 
     // MARK: - Export

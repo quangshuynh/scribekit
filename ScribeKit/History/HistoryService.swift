@@ -139,8 +139,12 @@ actor HistoryService {
         let directories = try store.sessionDirectories(in: destination)
         let reader = SessionDirectoryReader(store: store)
         let outcomes = await BoundedConcurrency.map(directories) { directory in
-            Result { try reader.document(in: directory) }
+            // A load replaced by a later one is cancelled; the folders it
+            // has not reached yet are not read at all.
+            if Task.isCancelled { return Result<TranscriptSearchDocument?, any Error>.failure(CancellationError()) }
+            return Result { try reader.document(in: directory) }
         }
+        try Task.checkCancellation()
 
         var documents: [TranscriptSearchDocument] = []
         var problems: [HistoryProblem] = []
