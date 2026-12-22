@@ -258,12 +258,15 @@ finishes. There is no filesystem watcher, so a session added by something else
 while History is open appears on the next refresh.
 
 Whole transcripts are held in memory while History is open, so its cost grows
-with the folder. Measured on this Mac in a debug build: 200 one-hour meetings —
-48,000 spans, 7.9 MB of transcript — load in 0.82 s, for a 17 MB memory
-increase. In an optimised build, the slowest search over a synthetic folder of
-the same size took 20 ms per keystroke, and finding within one three-hour
-transcript took under a millisecond; see
-[Performance](../PERFORMANCE.md#interval-31-history-search-and-transcript-find).
+with the folder. It was measured on this Mac in an optimised build, over
+synthetic folders of one-hour meetings. 2,000 of them loaded in under a second.
+Searching runs beside the window rather than holding it: while a word was typed
+into the search field, the window was never held for more than 15 ms. Searching
+text with accents, such as a French transcript, compares every passage
+character by character, and over 2,000 meetings it took up to 4.6 seconds.
+Meanwhile the list keeps the earlier results and shows its progress. Finding
+within one transcript takes milliseconds. See
+[Performance](../PERFORMANCE.md#interval-34-history-at-200-1000-and-2000-meetings).
 
 There is no transcript editor and no delete, and no file or folder is ever
 renamed: a name you give a meeting is kept beside its notes. The files are

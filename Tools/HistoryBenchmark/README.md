@@ -29,6 +29,9 @@ written as JSON to `history-benchmark-<label>.json` in the application's
 sandbox container (`~/Library/Containers/quang.ScribeKit/Data/tmp/`), or to the
 folder named by `SCRIBEKIT_HISTORY_BENCHMARK_OUTPUT`.
 
+Interval 34's before-and-after figures, and the conditions they were taken
+under, are in [`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md).
+
 ## What it builds
 
 `ScribeKitTests/HistoryCorpus.swift` writes each meeting exactly as ScribeKit

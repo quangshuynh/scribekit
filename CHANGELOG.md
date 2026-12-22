@@ -62,6 +62,23 @@ All notable changes to this project are documented in this file.
   other record is still written as version 1, key for key what 0.2.0 wrote,
   and 0.2.0 leaves a version 2 record untouched.
 
+### History with large save folders
+
+- **History stays responsive while it searches.** Search runs off the main
+  actor, over several meetings at once, and each keystroke abandons the search
+  before it. The list keeps the earlier results, says which search they
+  answer, and shows progress once a search has run for a quarter of a second.
+  Matching, ranking and order are unchanged.
+- **A save folder is read on several tasks at once**, one per processor less
+  two, so threads are left for transcription. A load that a newer one replaces
+  stops reading.
+- Measured before and after over synthetic folders of 200, 1,000 and 2,000
+  one-hour meetings. At 2,000, the folder is read in a third to two fifths
+  of the time. While a word was typed, the window was held for at most 15 ms, where
+  it had been held for up to 0.6 s in English and 9.8 s in French. Searching
+  text with accents is still the slowest search, at up to 4.6 seconds. See
+  `docs/PERFORMANCE.md`; `Tools/HistoryBenchmark` repeats the run.
+
 ### History export and transcript integrity
 
 - **Export a transcript from History.** **Export…** saves an exact,

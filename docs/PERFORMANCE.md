@@ -598,6 +598,153 @@ For comparison only, the same test in a debug build took 52–136 ms per
 keystroke and 2 ms for find; Interval 10's debug figure at this size was
 100–160 ms.
 
+## Interval 34: History at 200, 1,000 and 2,000 meetings
+
+Issue 42 asked how History holds up as a save folder grows. Interval 31
+measured search over 200 meetings held in memory. This measures the whole
+screen over folders on disk of 200, 1,000 and 2,000 one-hour meetings:
+reading the folder, building the index, searching, typing into the search
+field and finding. It compares the code before and after this interval's
+changes.
+
+| | |
+|---|---|
+| Machine | MacBookAir10,1 (Apple M1), 8 cores, 16 GB |
+| System | macOS 27.2.1 |
+| Toolchain | Xcode 27.2 |
+| Build | Release with `ENABLE_TESTABILITY=YES`, through `Tools/HistoryBenchmark/run-benchmark.sh` |
+| Before | `6aadceb`: the benchmark and the export changes, none of the History changes |
+| After | `9feb504` and `ca8746e`, this interval's final code; they differ only in where the benchmark takes its memory sample |
+
+The corpus is synthetic and deterministic, and `Tools/HistoryBenchmark/README.md`
+describes it. It is written through ScribeKit's own formatter into the sandbox
+container's temporary directory. Each meeting has 240 spans and a sealed
+`session.json`, and every tenth has a review sidecar. The English corpus is
+almost entirely ASCII; the French one puts accented characters in most spans.
+
+Each revision ran twice, in turn on one morning: before at 10:08, after at
+10:57, before at 11:20 and after at 11:43. The first started once the load
+average had stayed low for three minutes, and the others once no build had run
+for two minutes. The Mac was not otherwise idle: other work kept an application
+running in the iOS Simulator during the first three runs and built
+intermittently. Sampled every 15 seconds, the busiest other processes used
+between 0.4 and 0.9 of a core on average during each run, and a build was
+running in up to a sixth of the samples.
+
+Every figure below is the range of a revision's two runs. The two runs mostly
+agree to within a few percent; loading as the screen does, the main-actor
+stalls and memory vary more, by up to a third.
+
+Before, the screen read the folder one meeting after another, and built the
+index and searched on the main actor. After, it reads the folder on six tasks
+on this Mac (one per processor less two). It builds the index and searches off
+the main actor, over several documents at once, and abandons a search when the
+next keystroke arrives. The after search figures are that concurrent search,
+which is what the screen now runs.
+
+A search is the slowest of five runs after a warm-up, and a load or an index
+build is the median of three. Typing enters a common word one character every
+30 ms and measures until the results are right for the whole word. Memory is
+how much the process footprint grew across the loads. For after it comes from
+the second run alone, because the first sampled it after three more index
+builds.
+
+### English
+
+| | 200 meetings | 1,000 meetings | 2,000 meetings |
+|---|---|---|---|
+| Read the folder (`HistoryService.load`) | 164–171 ms → 57.3–59.5 ms | 823–843 ms → 283–297 ms | 1.64–1.66 s → 558–564 ms |
+| Load as the screen does (`HistoryModel.load`) | 180–189 ms → 67.6–68.0 ms | 1.09–1.14 s → 336–379 ms | 2.24–2.27 s → 700–824 ms |
+| Longest main-actor stall during that load | 19.1–19.8 ms → 7.1–10.1 ms | 91.5–93.8 ms → 2.40–6.69 ms | 182 ms → 3.79–5.96 ms |
+| Build the index as the screen does | 20.6–20.7 ms → 12.8–14.1 ms | 100–102 ms → 64.0–69.6 ms | 199–200 ms → 132–145 ms |
+| Search: rare phrase | 37.1–42.8 ms → 8.78–9.17 ms | 190–199 ms → 42.5 ms | 375–377 ms → 82.2–88.8 ms |
+| Search: common word | 43.6–46.4 ms → 11.9–12.0 ms | 225–229 ms → 63.7–63.8 ms | 433–449 ms → 124–144 ms |
+| Search: common word, App Audio only | 21.5–22.0 ms → 6.04–6.15 ms | 111–113 ms → 31.5–32.0 ms | 223–224 ms → 63.3–72.8 ms |
+| Search: no match | 37.7–38.7 ms → 8.44–8.55 ms | 191–203 ms → 42.5–42.8 ms | 380–384 ms → 87.8–97.2 ms |
+| Search: word with an accent | 768–769 ms → 175–179 ms | 3.74–3.81 s → 864–920 ms | 7.44–7.51 s → 1.69–2.02 s |
+| Typing a word: longest main-actor stall | 60.2–62.1 ms → 7.97–8.22 ms | 299–304 ms → 3.94–4.24 ms | 608–626 ms → 9.8–11.2 ms |
+| Typing a word: until the results are right | 777–778 ms → 307–308 ms | 2.58–2.59 s → 342–347 ms | 4.89–4.94 s → 408–414 ms |
+| Find in the last transcript | 0.33–0.35 ms → 0.32 ms | 0.41–0.42 ms → 0.40–0.41 ms | 0.63–0.65 ms → 0.62–0.80 ms |
+| Memory held, folder and index | 24–25 MB → 26 MB | 126 MB → 104 MB | 252–276 MB → 226 MB |
+
+### French
+
+| | 200 meetings | 1,000 meetings | 2,000 meetings |
+|---|---|---|---|
+| Read the folder (`HistoryService.load`) | 172–185 ms → 58.0–63.4 ms | 884–902 ms → 299–307 ms | 1.72–1.85 s → 590–750 ms |
+| Load as the screen does (`HistoryModel.load`) | 183–217 ms → 67.2–75.5 ms | 1.13–1.19 s → 341–504 ms | 1.80–2.38 s → 710–971 ms |
+| Longest main-actor stall during that load | 6.39–7.19 ms → 2.10–5.27 ms | 25.6–25.7 ms → 4.81–9.13 ms | 49.7–56.6 ms → 2.90–7.97 ms |
+| Build the index as the screen does | 4.83–4.98 ms → 8.51–9.27 ms | 24.4–24.5 ms → 44.3–44.7 ms | 49.0–53.6 ms → 88.9–90.8 ms |
+| Search: rare phrase | 895–908 ms → 206–241 ms | 4.50–4.53 s → 1.02–1.23 s | 8.84–9.07 s → 2.03–2.48 s |
+| Search: common word | 954–966 ms → 230–268 ms | 4.80–4.83 s → 1.10–1.51 s | 9.48–9.65 s → 2.34–2.83 s |
+| Search: common word, App Audio only | 479–482 ms → 114–123 ms | 2.40–2.41 s → 572–691 ms | 4.75–4.80 s → 1.25–1.47 s |
+| Search: no match | 896–901 ms → 215–229 ms | 4.51–4.53 s → 1.08–1.37 s | 8.74–8.89 s → 2.25–2.89 s |
+| Search: word with an accent | 1.41–1.47 s → 352–379 ms | 7.17 s → 1.77–2.18 s | 13.9–14.3 s → 3.71–4.59 s |
+| Typing a word: longest main-actor stall | 0.98–1.01 s → 10.2–10.5 ms | 4.84–4.94 s → 11.2–11.3 ms | 9.68–9.78 s → 10.1–15.0 ms |
+| Typing a word: until the results are right | 10.9–11.0 s → 532–573 ms | 52.8–53.9 s → 1.47–1.69 s | 105.3–106.8 s → 2.73–3.31 s |
+| Find in the last transcript | 4.85–5.12 ms → 4.75–5.39 ms | 4.91–4.95 ms → 4.92–6.49 ms | 5.21–5.93 ms → 5.20–6.53 ms |
+| Memory held, folder and index | 2 MB → 3 MB | 29 MB → 29 MB | 121–135 MB → 49 MB |
+
+### On one thread
+
+The same work on one thread, at 2,000 meetings, is unchanged within the runs'
+spread. That includes the byte comparison this interval added for pure-ASCII
+text, `memchr` and `memcmp` in place of a Swift loop, which made no measurable
+difference.
+
+| | Before | After |
+|---|---|---|
+| English, build the index | 199–200 ms | 190–205 ms |
+| English, rare phrase | 375–377 ms | 348–352 ms |
+| English, common word | 433–449 ms | 423–437 ms |
+| English, word with an accent | 7.44–7.51 s | 7.35–7.45 s |
+| French, build the index | 49.0–53.6 ms | 50.4–57.3 ms |
+| French, rare phrase | 8.84–9.07 s | 8.84–9.40 s |
+| French, common word | 9.48–9.65 s | 9.48–9.62 s |
+| French, word with an accent | 13.9–14.3 s | 13.9–14.2 s |
+
+### What changed, and what did not
+
+- **Reading the folder** takes between a third and two fifths of the time at
+  every size, because six meetings are read at once.
+- **The main actor is no longer held by History's work.** At 2,000 meetings,
+  loading held it for up to 182 ms before. Each keystroke held it for up to
+  626 ms in English and 9.8 s in French, because the search ran inside the
+  keystroke. After, the longest stall in any run was 15 ms.
+- **Typing waits for one search, not one per keystroke.** Each keystroke
+  abandons the search before it. At 2,000 meetings the results were right
+  about 0.1 s after the last keystroke in English, and 2.4–3.0 s after it in
+  French.
+- **Search is three to five times faster as the screen runs it**, all of it
+  from running on several tasks. Anything through French text, or for a word
+  with an accent, is still the slowest search: 3.7–4.6 s over 2,000 French
+  meetings. A span or a query with a character outside ASCII is compared
+  through `String.range(of:options:)`, so that search is still linear in the
+  text and only shorter.
+- **The index is built off the main actor.** For English the concurrent build
+  is also faster. For French it is slower than the one-thread build it
+  replaces, 89–91 ms against 49–54 ms at 2,000; why splitting it costs more
+  than it saves there was not investigated.
+- **Memory did not grow** beyond what varies between runs, and find within
+  one transcript is unchanged: under a millisecond in English and about
+  5–6.5 ms in French.
+
+### What these figures do not show
+
+- **Synthetic meetings.** Every meeting is generated, and every meeting is one
+  hour long. Real folders mix lengths and languages.
+- **A warm file cache.** Each corpus is read just after it is written, so its
+  files are in the system's cache. A first load after a restart reads them
+  from disk and is slower.
+- **No rendering.** The figures drive History's model directly. Drawing the
+  list is not included.
+- **Memory is not the size of a folder in memory.** It is the growth of the
+  footprint of a process that had already written and read the corpus once.
+  It counts memory the allocator kept from that earlier work, so it understates
+  what the folder takes and varies from run to run.
+- **Two runs of each revision, on one machine.** That is enough to separate
+  the changes above from noise. It is not enough to publish a coefficient.
+
 ## What this does not show
 
 - **Most of what the interface costs is unattributed.** The measurement exists

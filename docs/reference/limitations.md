@@ -190,11 +190,14 @@ See [Microphone Transcription](../using/microphone-transcription.md).
 - **ScribeKit's own writing is not searched** — the header, minute headings,
   gap markers, the interruption notice and the footer.
 - **Whole transcripts are held in memory while History is open**, so its cost
-  grows with the folder. Measured in a debug build: 200 one-hour meetings —
-  48,000 spans, 7.9 MB — load in 0.82 s, for a 17 MB memory increase; in an
-  optimised build a keystroke's search over the same size takes at most 20 ms.
-  A folder several times larger would justify an on-disk index; nothing smaller
-  does.
+  grows with the folder. Loading 2,000 synthetic one-hour meetings grew the
+  footprint by up to about 230 MB in an optimised build; see
+  [Performance](../PERFORMANCE.md#interval-34-history-at-200-1000-and-2000-meetings).
+- **Search is linear, and slowest for text with accents.** A passage or a query
+  with a character outside ASCII, such as a French transcript, is compared
+  character by character. Over 2,000 one-hour meetings that took up to 4.6
+  seconds. The search runs beside the window, which stays responsive, and the
+  list shows its progress, but the time still grows with the folder.
 - **Filtering is by capture mode only.** There is no date filter. A transcript
   with no session record has no known mode and is listed only under All.
 - **Transcript find covers speech only.** Transcription gaps, pauses and
