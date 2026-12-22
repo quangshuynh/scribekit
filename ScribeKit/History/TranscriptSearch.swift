@@ -307,6 +307,10 @@ nonisolated struct TranscriptSearchIndex: Sendable {
 
     /// Finds the first occurrence of one byte sequence in another.
     ///
+    /// Byte for byte the answer a position-by-position comparison gives:
+    /// `memchr` finds each place the needle's first byte occurs among the
+    /// positions a match could start at, and `memcmp` compares the rest.
+    ///
     /// - Parameters:
     ///   - needle: The bytes to look for, already folded.
     ///   - haystack: The bytes to look in, already folded.
@@ -314,18 +318,23 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     /// - Returns: The offset of the match, or `nil` when there is none.
     static func firstOccurrence(of needle: [UInt8], in haystack: [UInt8], from start: Int) -> Int? {
         guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
-        let first = needle[0]
         let limit = haystack.count - needle.count
         var index = max(0, start)
-        while index <= limit {
-            if haystack[index] == first {
-                var offset = 1
-                while offset < needle.count, haystack[index + offset] == needle[offset] { offset += 1 }
-                if offset == needle.count { return index }
+        guard index <= limit else { return nil }
+        return haystack.withUnsafeBytes { hay in
+            needle.withUnsafeBytes { pin in
+                guard let base = hay.baseAddress, let pattern = pin.baseAddress else { return nil }
+                let first = Int32(pin[0])
+                let rest = pin.count - 1
+                while index <= limit {
+                    guard let found = memchr(base + index, first, limit - index + 1) else { return nil }
+                    let position = base.distance(to: UnsafeRawPointer(found))
+                    if rest == 0 || memcmp(base + position + 1, pattern + 1, rest) == 0 { return position }
+                    index = position + 1
+                }
+                return nil
             }
-            index += 1
         }
-        return nil
     }
 }
 
