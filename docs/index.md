@@ -54,8 +54,9 @@ all.
 
 - It will not rewrite your transcript. Recognised speech is source material:
   no AI cleanup, no summarisation, no grammar correction, no inferred
-  substitutions. Notes and reviewed marks are derived artifacts kept in a
-  separate file that cannot reach the transcript.
+  substitutions. Notes, reviewed marks and the names and pins you give
+  meetings are derived artifacts kept in a separate file that cannot reach the
+  transcript.
 - It will not hide the fact that it is recording. Capture is always visible.
 - It will not claim a meeting finished when it did not. A capture stream that
   dies under a meeting is recorded as an interruption, not as a completion.

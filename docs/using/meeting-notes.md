@@ -28,14 +28,16 @@ file.
 
 ## Where they live
 
-Your notes and your reviewed marks are the only things ScribeKit writes on your
+Your notes, your reviewed marks, and a meeting's name and pin (see
+[History & Search](history-and-search.md#naming-pinning-and-sorting)) are the
+only things ScribeKit writes on your
 behalf after a meeting has closed, and they go to one file of their own:
 `.scribekit/derived.json` in the meeting's folder.
 
 `transcript.md`, the recording, `session.json` and `review.json` are source
 material and stay byte-identical however much you write. Delete `derived.json`
-and you lose your notes and your marks; the meeting itself is exactly as it
-was.
+and you lose your notes, your marks and the meeting's name and pin; the meeting
+itself is exactly as it was.
 
 See [Derived Metadata](../reference/derived-metadata.md) for the file's shape
 and the conditions under which ScribeKit refuses to write it.

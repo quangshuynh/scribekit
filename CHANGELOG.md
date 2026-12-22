@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Naming, pinning and sorting meetings
+
+- **Rename a meeting.** **Rename…** (⇧⌘R) gives a meeting a name of your own.
+  The name is kept in `.scribekit/derived.json` with your notes; the title in
+  `session.json`, the transcript's heading and the folder keep the recorded
+  title, which the details show under the name. Search finds a renamed
+  meeting by either.
+- **Pin a meeting.** **Pin** (⇧⌘P) keeps a meeting at the top of History while
+  nothing is searched for; a search still lists results by how well they
+  match.
+- **Sort History** newest or oldest first, by title or longest first,
+  remembered between launches. A meeting with no recorded length sorts last
+  rather than being given one.
+- **Copy a passage.** A secondary click on a passage's time in the transcript
+  preview copies its words verbatim, or after the time it was said.
+- **Menu commands for the selected meeting.** Rename, Pin, Export Transcript…
+  (⇧⌘E) and Show Meeting in Finder are in the File menu.
+- `derived.json` becomes version 2 only for a meeting you rename or pin. Every
+  other record is still written as version 1, key for key what 0.2.0 wrote,
+  and 0.2.0 leaves a version 2 record untouched.
+
 ### History export and transcript integrity
 
 - **Export a transcript from History.** **Export…** saves an exact,

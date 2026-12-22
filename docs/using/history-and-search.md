@@ -1,9 +1,11 @@
 # History & Search
 
 The History screen lists the meetings in your save folder — completed, failed,
-interrupted, and the one running right now — newest first.
+interrupted, and the one running right now — newest first, with any meeting
+you pinned at the top.
 
-Each row leads with the meeting's title, with its date and capture mode below.
+Each row leads with the meeting's name — the title it was recorded under, or a
+name you gave it — with its date and capture mode below.
 A row states its status only when the meeting did not end normally —
 **Interrupted**, **Failed**, **In Progress** or **Legacy** — so those stand out
 in a long list. Selecting one shows its details — status, times, sources,
@@ -16,7 +18,8 @@ you use for Markdown, or exports a copy of it.
 
 ![History searched for "release": each result quotes the matching words in context, and the find field steps through the matches in one transcript.](../images/history-find.png)
 
-Search is plain, case-insensitive substring matching over meeting titles,
+Search is plain, case-insensitive substring matching over meeting titles —
+both a name you gave a meeting and the title it was recorded under —
 recognised speech, captured application and microphone names, and the name of
 each meeting's capture mode — `App Audio` or `Microphone`. A match in speech
 shows a short excerpt of the passage, verbatim, with the match highlighted and
@@ -52,8 +55,36 @@ meeting, have no capture mode in their record; ScribeKit could capture only
 application audio then, so they are listed as App Audio. A transcript with no
 session record at all has no known mode and appears only under **All**.
 
-There is no date filter. Newest-first order and search cover finding a recent
-or a specific meeting without a second set of controls.
+There is no date filter. Sorting by date, newest or oldest first, and search
+cover finding a recent or a specific meeting without a second set of controls.
+
+## Naming, pinning and sorting
+
+**Rename…** (⇧⌘R) gives a meeting a name of your own, and **Pin** (⇧⌘P) keeps
+it at the top of the list. Both are among a meeting's actions, in the File
+menu for the selected meeting, and on a secondary click on any row.
+
+A name is a label, not an edit. It is kept in `.scribekit/derived.json` beside
+the transcript, with your notes; the title in `session.json`, the transcript's
+own heading and the folder's name keep the title the meeting was recorded
+under, and the details show that title under the name — *Recorded as “Weekly
+sync”*. Search finds a renamed meeting by either. **Use Recorded Title** in the
+rename sheet, or typing the recorded title, removes the name. A meeting with no
+ScribeKit session record has no identity to keep a name or pin beside, so
+neither is offered for it.
+
+The **Sort** menu in the list's footer orders the list **Newest First** (the
+default), **Oldest First**, by **Title** (the name shown, in Finder's order, so
+`Item 2` comes before `Item 10`) or **Longest First**; a meeting with no
+recorded length comes last rather than being given one. Pinned meetings come
+first in every order. While a search is on screen the menu is unavailable:
+results are listed by how well they match, and a pin does not move a result.
+The order is remembered between launches as an application preference, not in
+your save folder.
+
+If a name or pin cannot be saved — the folder is read-only, or the meeting's
+`derived.json` is damaged or from a newer ScribeKit — an alert says why and
+nothing is changed, on screen or on disk.
 
 ## Finding within a transcript
 
@@ -67,6 +98,13 @@ The preview shows up to 50 passages at a time and moves to wherever the
 current match is, so a match three hours into a meeting is reached without
 laying out the whole transcript. In **Review**, **Show in Transcript** moves the
 preview to a flagged passage the same way.
+
+A secondary click on a passage's time in the preview offers **Copy Passage**
+and **Copy Passage with Time**, which copy its words exactly as the transcript
+has them, the second after the time it was said. VoiceOver offers Copy Passage
+as an action on the passage. The words themselves can be selected, so a
+secondary click on them offers the usual text menu instead, with **Copy** for
+part of a passage.
 
 Finding reads the text History already loaded and changes nothing: the
 highlight is drawn over the words, `transcript.md` is not opened, and nothing
