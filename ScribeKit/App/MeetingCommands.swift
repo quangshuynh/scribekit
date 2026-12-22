@@ -28,6 +28,7 @@ struct MeetingCommands: Commands {
     let diagnostics: MeetingDiagnostics
 
     @FocusedValue(\.historySearchFocus) private var historySearch
+    @FocusedValue(\.historyMeetingActions) private var historyMeeting
     @FocusedValue(\.scribeKitTabSelection) private var tabSelection
 
     var body: some Commands {
@@ -88,6 +89,36 @@ struct MeetingCommands: Commands {
             }
             .keyboardShortcut("f")
             .disabled(historySearch == nil)
+        }
+
+        CommandGroup(after: .saveItem) {
+            // The meeting selected in History. Every item is one the detail
+            // pane already offers; the menu gives each a place to be found
+            // and, for the frequent ones, a shortcut.
+            Section {
+                Button("Rename Meeting…") {
+                    historyMeeting?.rename()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(!(historyMeeting?.canLabel ?? false))
+
+                Button(historyMeeting?.isPinned == true ? "Unpin Meeting" : "Pin Meeting") {
+                    historyMeeting?.togglePin()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!(historyMeeting?.canLabel ?? false))
+
+                Button("Export Transcript…") {
+                    historyMeeting?.export()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(!(historyMeeting?.canExport ?? false))
+
+                Button("Show Meeting in Finder") {
+                    historyMeeting?.showInFinder()
+                }
+                .disabled(historyMeeting == nil)
+            }
         }
     }
 

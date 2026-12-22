@@ -56,6 +56,7 @@ struct HistoryView: View {
         }
         .task { await model.load() }
         .focusedSceneValue(\.historySearchFocus, searchFocus)
+        .focusedSceneValue(\.historyMeetingActions, meetingActions)
         .onChange(of: sortOrder, initial: true) { _, order in
             model.sortOrder = order
         }
@@ -396,6 +397,12 @@ struct HistoryView: View {
             get: { model.labelFailure != nil },
             set: { if !$0 { model.dismissLabelFailure() } }
         )
+    }
+
+    /// The selected meeting's actions, for the menu bar.
+    private var meetingActions: HistoryMeetingActions? {
+        guard let selection, let session = model.document(for: selection)?.session else { return nil }
+        return HistoryMeetingActions(model: model, session: session)
     }
 
     /// How many meetings are listed, and how many the folder holds.
