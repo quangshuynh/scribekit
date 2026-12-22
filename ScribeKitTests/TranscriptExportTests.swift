@@ -1301,6 +1301,41 @@ struct TranscriptExportFormatTests {
         #expect(files.timingReads.isEmpty)
     }
 
+    @Test("Without History's passage count, the transcript is read and its own count and verdict are used")
+    func unlistedTranscriptIsCounted() async throws {
+        let files = try meetingFiles()
+
+        let availability = await exporter(files).subtitleAvailability(
+            for: RenditionFixture.session(integrity: .unverified(.notRecorded)),
+            spanCount: nil,
+            from: saveFolder
+        )
+
+        #expect(availability == .available)
+        #expect(files.transcriptReads == 1)
+        #expect(files.writtenFiles.isEmpty)
+    }
+
+    @Test("Without History's passage count, what the transcript read shows decides, never a count of none")
+    func unlistedTranscriptReasons() async throws {
+        let changed = try meetingFiles(transcript: RenditionFixture.bytes + Data("\nAdded later.\n".utf8))
+        #expect(await exporter(changed).subtitleAvailability(
+            for: RenditionFixture.session(integrity: .verified), spanCount: nil, from: saveFolder
+        ) == .unavailable(.transcriptChanged))
+
+        let missing = try meetingFiles()
+        missing.removeTranscript(at: RenditionFixture.session().transcriptURL)
+        #expect(await exporter(missing).subtitleAvailability(
+            for: RenditionFixture.session(integrity: .verified), spanCount: nil, from: saveFolder
+        ) == .unavailable(.transcriptUnreadable))
+
+        let untimed = try meetingFiles(timing: .absent)
+        #expect(await exporter(untimed).subtitleAvailability(
+            for: RenditionFixture.session(integrity: .verified), spanCount: nil, from: saveFolder
+        ) == .unavailable(.timingNotRecorded))
+        #expect(untimed.transcriptReads == 0)
+    }
+
     // MARK: - Names and messages
 
     @Test("The offered names keep the meeting folder's name, with each format's extension")

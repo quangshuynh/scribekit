@@ -615,7 +615,7 @@ final class HistoryModel {
         isChoosingExportDestination = true
         let subtitles = await exporter.subtitleAvailability(
             for: session,
-            spanCount: document(for: session.id)?.spans.count ?? 0,
+            spanCount: document(for: session.id)?.spans.count,
             from: destination
         )
         let request = TranscriptExportRequest(

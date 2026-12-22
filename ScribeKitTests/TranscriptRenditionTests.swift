@@ -828,7 +828,7 @@ struct PassageTimingValidationTests {
     func explanations() {
         let reasons: [SubtitleUnavailableReason] = [
             .meetingStillOpen, .timingNotRecorded, .timingUnreadable, .timingDamaged, .timingFromNewerVersion(2),
-            .timingForAnotherMeeting, .transcriptChanged, .transcriptUnverified(.notRecorded),
+            .timingForAnotherMeeting, .transcriptChanged, .transcriptUnverified(.notRecorded), .transcriptUnreadable,
             .passageCountMismatch(recorded: 1, inTranscript: 3), .duplicatePassageTiming(spanIndex: 4),
             .missingPassageTiming(spanIndex: 4), .noPassages, .invalidPassageTime(spanIndex: 4),
             .passageWithoutDuration(spanIndex: 4), .passagesOutOfOrder(spanIndex: 4)

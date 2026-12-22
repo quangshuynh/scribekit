@@ -548,37 +548,60 @@ actor TranscriptExporter {
     /// Whether a meeting can be exported as subtitles, for a screen deciding
     /// whether to offer them.
     ///
-    /// Cheap enough to ask whenever a meeting is shown: it reads `timing.json`
-    /// and nothing else, and takes the transcript's integrity from the verdict
-    /// History listed the meeting with and its passage count from the
-    /// transcript History parsed. An export checks everything again against
-    /// the transcript it reads, so a transcript that changed after it was
-    /// listed is refused then, whatever this said.
+    /// Cheap enough to ask whenever a meeting is shown: given the passage
+    /// count of the transcript History parsed, it reads `timing.json` and
+    /// nothing else, and takes the transcript's integrity from the verdict
+    /// History listed the meeting with. Without a count — History has no
+    /// parsed transcript for the meeting — it reads the transcript too, in
+    /// the same folder access, and takes both from those bytes rather than
+    /// claim a count it does not have. An export checks everything again
+    /// against the transcript it reads, so a transcript that changed after
+    /// it was listed is refused then, whatever this said.
     ///
     /// - Parameters:
     ///   - session: The meeting, as History listed it.
-    ///   - spanCount: How many passages History found in its transcript.
+    ///   - spanCount: How many passages History found in its transcript, or
+    ///     `nil` when History has not parsed it.
     ///   - saveFolder: The save folder it was found in, whose security-scoped
     ///     access is held for exactly the length of the read.
     /// - Returns: Whether subtitles can be offered, and why not when they
     ///   cannot.
     func subtitleAvailability(
         for session: HistorySession,
-        spanCount: Int,
+        spanCount: Int?,
         from saveFolder: URL?
     ) -> SubtitleAvailability {
         guard session.status != .inProgress else { return .unavailable(.meetingStillOpen) }
         let evidence: PassageTimingEvidence
+        let transcript: Data?
         do {
-            evidence = try withFolderAccess(saveFolder) { files.readPassageTiming(inMeetingAt: session.directory) }
+            (evidence, transcript) = try withFolderAccess(saveFolder) {
+                let evidence = files.readPassageTiming(inMeetingAt: session.directory)
+                guard spanCount == nil, evidence != .absent else { return (evidence, nil) }
+                return (evidence, try? files.readTranscript(at: session.transcriptURL))
+            }
         } catch {
             return .unavailable(.timingUnreadable)
+        }
+
+        let integrity: TranscriptIntegrity
+        let passages: Int
+        if let spanCount {
+            integrity = session.integrity
+            passages = spanCount
+        } else if let transcript {
+            integrity = session.integrity(of: TranscriptSeal.sealing(transcript))
+            passages = Self.passageCount(of: transcript)
+        } else if evidence == .absent {
+            return .unavailable(.timingNotRecorded)
+        } else {
+            return .unavailable(.transcriptUnreadable)
         }
         switch PassageTimingValidation.validate(
             evidence,
             for: session,
-            integrity: session.integrity,
-            spanCount: spanCount
+            integrity: integrity,
+            spanCount: passages
         ) {
         case .success: return .available
         case let .failure(reason): return .unavailable(reason)
@@ -738,6 +761,15 @@ actor TranscriptExporter {
                 throw TranscriptExportError.subtitlesUnavailable(reason)
             }
         }
+    }
+
+    /// How many passages a transcript has, as History and every rendition
+    /// count them: none when the bytes are not a ScribeKit transcript.
+    ///
+    /// - Parameter data: The transcript's bytes.
+    /// - Returns: The number of passages.
+    private nonisolated static func passageCount(of data: Data) -> Int {
+        (try? convertibleDocument(from: data))?.spans.count ?? 0
     }
 
     /// Reads transcript bytes as a ScribeKit transcript whose passages can be

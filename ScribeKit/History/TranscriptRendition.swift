@@ -51,6 +51,10 @@ nonisolated enum SubtitleUnavailableReason: Error, Equatable, Sendable {
     /// confirm its passages are the ones the times were recorded for.
     case transcriptUnverified(TranscriptIntegrity.UnverifiedReason)
 
+    /// The transcript had to be read to count its passages, and could not
+    /// be.
+    case transcriptUnreadable
+
     /// The record holds times for a different number of passages than the
     /// transcript has.
     case passageCountMismatch(recorded: Int, inTranscript: Int)
@@ -87,6 +91,7 @@ nonisolated enum SubtitleUnavailableReason: Error, Equatable, Sendable {
         case .timingForAnotherMeeting: "timingForAnotherMeeting"
         case .transcriptChanged: "transcriptChanged"
         case .transcriptUnverified: "transcriptUnverified"
+        case .transcriptUnreadable: "transcriptUnreadable"
         case .passageCountMismatch: "passageCountMismatch"
         case .duplicatePassageTiming: "duplicatePassageTiming"
         case .missingPassageTiming: "missingPassageTiming"
@@ -123,6 +128,8 @@ nonisolated enum SubtitleUnavailableReason: Error, Equatable, Sendable {
         case .transcriptUnverified:
             "ScribeKit cannot confirm the transcript is the file it closed, so its passages might not match "
             + "the times recorded for them."
+        case .transcriptUnreadable:
+            "The transcript could not be read, so its passages cannot be matched to the times recorded for them."
         case let .passageCountMismatch(recorded, inTranscript):
             "Times were recorded for \(Self.passages(recorded)), and the transcript has "
             + "\(Self.passages(inTranscript)), so the two cannot be matched up."
