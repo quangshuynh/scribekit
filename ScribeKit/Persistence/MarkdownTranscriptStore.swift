@@ -42,6 +42,12 @@ import OSLog
 /// the canonical Markdown is written exactly as the recogniser produced it and
 /// carries no confidence annotation of any kind.
 ///
+/// It keeps when every written span began and ended, too, in
+/// `.scribekit/timing.json`: the segment's own offsets on the captured-media
+/// timeline, named by span position. The Markdown states a wall-clock second
+/// above each passage and no end; the sidecar is what lets a passage be placed
+/// in the audio without deriving a time from that heading.
+///
 /// Beside the transcript the store keeps one small operational record,
 /// `.scribekit/session.json`, so a meeting that ends without ScribeKit is
 /// recognisable as unfinished the next time it launches. The record is written
@@ -88,6 +94,10 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         /// The spans put forward for review, in the order they were written.
         var reviewCandidates: [TranscriptReviewCandidate] = []
 
+        /// When each written span began and ended, in the order they were
+        /// written. It grows with the transcript, by three numbers a span.
+        var passageTimings: [PassageTiming] = []
+
         /// When the meeting was paused, while it still is.
         var pausedAt: Date?
 
@@ -100,6 +110,7 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
     private let fileStore: any TranscriptFileStoring
     private let recoveryStore: any SessionRecoveryStoring
     private let reviewStore: any SessionReviewStoring
+    private let timingStore: any SessionPassageTimingStoring
     private let sealer: any TranscriptSealing
     private let access: any SecurityScopedResourceAccessing
     private let timeZone: TimeZone
@@ -114,6 +125,8 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
     ///     default; tests substitute a double that can fail on demand.
     ///   - reviewStore: How the review sidecar is written. The system by
     ///     default; tests substitute a double that can fail on demand.
+    ///   - timingStore: How the passage-timing sidecar is written. The system
+    ///     by default; tests substitute a double that can fail on demand.
     ///   - sealer: How a closed transcript is read back and sealed. The
     ///     system by default; tests substitute a double that can fail on
     ///     demand.
@@ -125,6 +138,7 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         fileStore: any TranscriptFileStoring = FileManagerTranscriptFileStore(),
         recoveryStore: any SessionRecoveryStoring = FileManagerSessionRecoveryStore(),
         reviewStore: any SessionReviewStoring = FileManagerSessionReviewStore(),
+        timingStore: any SessionPassageTimingStoring = FileManagerSessionPassageTimingStore(),
         sealer: any TranscriptSealing = FileTranscriptSealer(),
         access: any SecurityScopedResourceAccessing = SystemSecurityScopedResourceAccess(),
         timeZone: TimeZone = .current
@@ -132,6 +146,7 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         self.fileStore = fileStore
         self.recoveryStore = recoveryStore
         self.reviewStore = reviewStore
+        self.timingStore = timingStore
         self.sealer = sealer
         self.access = access
         self.timeZone = timeZone
@@ -228,11 +243,11 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         let text = session.formatter.finalSegment(segment)
         try write(text, to: &session)
 
-        // Review evidence is recorded only once the span has actually reached
-        // the file, so a candidate can never name a span the transcript does
-        // not contain. The index it names is the count of spans written before
-        // it, which is the index the parser gives that span when the document
-        // is read back.
+        // Review evidence and passage timing are recorded only once the span
+        // has actually reached the file, so neither can name a span the
+        // transcript does not contain. The index they name is the count of
+        // spans written before it, which is the index the parser gives that
+        // span when the document is read back.
         if segment.confidence != nil { session.sawRecognizerConfidence = true }
         if let candidate = TranscriptReviewPolicy.candidate(
             for: segment,
@@ -241,6 +256,13 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         ) {
             session.reviewCandidates.append(candidate)
         }
+        // The offsets are the segment's own, already on the meeting's
+        // captured-media timeline, and are kept exactly as reported.
+        session.passageTimings.append(PassageTiming(
+            spanIndex: session.spanIndex,
+            startSeconds: segment.startTime,
+            endSeconds: segment.endTime
+        ))
         session.spanIndex += 1
         session.followsInterruption = false
         current = session
@@ -355,6 +377,7 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
         if let failure { throw TranscriptPersistenceError(.flushFailed, underlying: failure) }
 
         writeReview(for: session)
+        writeTiming(for: session)
         let seal = sealTranscript(of: session)
 
         do {
@@ -396,6 +419,37 @@ actor MarkdownTranscriptStore: TranscriptPersisting {
             candidates: session.reviewCandidates
         )
         try? reviewStore.writeReview(metadata, to: session.layout)
+    }
+
+    /// Writes the passage-timing sidecar for a session that has just been
+    /// closed.
+    ///
+    /// Best effort, for the reason the review sidecar is. The times make
+    /// subtitles possible for this meeting and nothing else depends on them: a
+    /// meeting whose sidecar could not be written is a meeting with no
+    /// recorded passage timing, which is exactly the state every session
+    /// recorded before this file existed is in. Its transcript, recording and
+    /// record are untouched by the failure, and it is still exported in every
+    /// form that does not need the times; subtitles are refused for it, with
+    /// that reason. Failing a meeting whose transcript and recording are both
+    /// safely closed, over a file that only makes a later convenience
+    /// possible, would be the wrong trade. Nothing but the outcome is logged.
+    ///
+    /// Written once, here, and never again: nothing that reads a meeting back
+    /// rewrites it, and recovery, which closes meetings that never reached
+    /// this point, does not create one.
+    ///
+    /// - Parameter session: The session that has just been flushed and closed.
+    private func writeTiming(for session: OpenSession) {
+        let timing = SessionPassageTiming(
+            sessionID: session.metadata.sessionID,
+            spans: session.passageTimings
+        )
+        do {
+            try timingStore.writeTiming(timing, to: session.layout)
+        } catch {
+            ScribeKitLog.persistence.error("Passage timing not written; the session is recorded without it")
+        }
     }
 
     /// Reads a just-closed transcript back and seals it.
