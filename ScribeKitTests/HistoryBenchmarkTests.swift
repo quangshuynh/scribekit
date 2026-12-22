@@ -350,7 +350,7 @@ struct HistoryBenchmarkTests {
         let model = HistoryModel(
             service: HistoryService(store: FileManagerHistoryStore(), access: FakeSecurityScopedAccess()),
             saveLocation: BenchmarkSaveLocation(folder),
-            chooseExportDestination: { _, _ in nil }
+            chooseExportDestination: { _ in nil }
         )
         let monitor = MainActorStallMonitor()
 

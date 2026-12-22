@@ -724,14 +724,14 @@ struct TranscriptExportIntegrationTests {
         try await withFolders { saveFolder, exports in
             try await recordMeeting(in: saveFolder)
             let target = exports.appending(path: "from-history.md")
-            var offered: (name: String, message: String)?
+            var offered: TranscriptExportRequest?
             let model = HistoryModel(
                 service: HistoryService(store: FileManagerHistoryStore(), access: FakeSecurityScopedAccess()),
                 saveLocation: FixedSaveLocation(saveFolder),
                 exporter: TranscriptExporter(access: FakeSecurityScopedAccess()),
-                chooseExportDestination: { name, message in
-                    offered = (name, message)
-                    return target
+                chooseExportDestination: { request in
+                    offered = request
+                    return TranscriptExportChoice(destination: target, format: request.initialFormat)
                 }
             )
             await model.load()
@@ -741,8 +741,10 @@ struct TranscriptExportIntegrationTests {
 
             await model.exportTranscript(of: session)
 
-            #expect(offered?.name == session.directory.lastPathComponent + ".md")
+            #expect(offered?.suggestedName == session.directory.lastPathComponent + ".md")
             #expect(offered?.message.contains("nothing is uploaded") == true)
+            #expect(offered?.initialFormat == .markdown)
+            #expect(offered?.subtitles == .available)
             guard case let .exported(id, result) = model.exportFeedback(for: session.id) else {
                 Issue.record("Expected an exported state, got \(model.exportState)")
                 return
@@ -751,6 +753,68 @@ struct TranscriptExportIntegrationTests {
             #expect(result.integrity == .verified)
             #expect(try Data(contentsOf: target) == Data(contentsOf: session.transcriptURL))
             #expect(try fingerprints(of: saveFolder) == before)
+        }
+    }
+
+    @Test("History offers subtitles for a recorded meeting, writes the chosen format and says what it wrote")
+    @MainActor
+    func historyScreenExportsSubtitles() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            var offered: [TranscriptExportRequest] = []
+            let model = HistoryModel(
+                service: HistoryService(store: FileManagerHistoryStore(), access: FakeSecurityScopedAccess()),
+                saveLocation: FixedSaveLocation(saveFolder),
+                exporter: TranscriptExporter(access: FakeSecurityScopedAccess()),
+                chooseExportDestination: { request in
+                    offered.append(request)
+                    return TranscriptExportChoice(destination: exports.appending(path: "meeting.vtt"), format: .webVTT)
+                }
+            )
+            await model.load()
+            let session = try #require(model.documents.first?.session)
+            let spans = try #require(model.documents.first?.spans)
+            await model.selectSession(session.id)
+            let before = try fingerprints(of: saveFolder)
+
+            await model.exportTranscript(of: session)
+
+            #expect(offered.count == 1)
+            #expect(offered.first?.offers(.webVTT) == true)
+            #expect(offered.first?.subtitlesNote == nil)
+            guard case let .exported(_, result) = model.exportFeedback(for: session.id) else {
+                Issue.record("Expected an exported state, got \(model.exportState)")
+                return
+            }
+            #expect(result.format == .webVTT)
+            #expect(try Data(contentsOf: result.destination) == Data((
+                "WEBVTT\n\n"
+                + "1\n00:00:00.000 --> 00:00:02.000\n\(spans[0].text)\n\n"
+                + "2\n00:00:12.000 --> 00:00:14.000\n\(spans[1].text)\n\n"
+            ).utf8))
+            let written = try Data(contentsOf: result.destination)
+            let message = HistorySessionDetailView.exportSuccessMessage(for: result)
+            #expect(message.hasPrefix("A WebVTT subtitle file"))
+            #expect(message.contains("meeting.vtt"))
+            #expect(try fingerprints(of: saveFolder) == before)
+
+            // Without its timing sidecar the same meeting is offered no
+            // subtitles, and the panel says why before anything is chosen.
+            try FileManager.default.removeItem(at: layout.timingURL)
+            await model.exportTranscript(of: session)
+
+            #expect(offered.count == 2)
+            #expect(offered.last?.subtitles == .unavailable(.timingNotRecorded))
+            #expect(offered.last?.offers(.subRip) == false)
+            #expect(offered.last?.offers(.json) == true)
+            #expect(offered.last?.subtitlesNote?.contains("No passage times were recorded") == true)
+            guard case let .failed(_, refusal) = model.exportFeedback(for: session.id) else {
+                Issue.record("Expected the stale choice to be refused, got \(model.exportState)")
+                return
+            }
+            #expect(refusal.contains("Subtitles need a recorded start and end"))
+            #expect(!model.canRetryExport(session))
+            #expect(try Data(contentsOf: result.destination) == written)
         }
     }
 }

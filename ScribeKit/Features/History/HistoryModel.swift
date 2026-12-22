@@ -5,7 +5,6 @@
 
 import AppKit
 import Foundation
-import UniformTypeIdentifiers
 
 /// Owns the History screen: what was found in the save folder, what the user
 /// typed into the search field, and what matched it.
@@ -77,9 +76,13 @@ final class HistoryModel {
     /// Where the last transcript export stands.
     private(set) var exportState: ExportState = .idle
 
-    /// The file name the last failed export was going to be saved under,
-    /// when choosing a location again could succeed.
-    private var exportRetryName: String?
+    /// The file name and format of the last failed export, when choosing a
+    /// location again could succeed.
+    private var exportRetry: TranscriptExportChoice?
+
+    /// Whether an export's save panel is being prepared or is open, so a
+    /// second click cannot open another one over it.
+    private var isChoosingExportDestination = false
 
     /// The save folder the current listing came from.
     private(set) var destination: URL?
@@ -207,9 +210,9 @@ final class HistoryModel {
     private let saveLocation: SaveLocationPersisting
     private let exporter: TranscriptExporter
 
-    /// Asks the user where to save a copy, given a suggested filename and
-    /// what the panel should say, and answers `nil` when they cancel.
-    private let chooseExportDestination: @MainActor (String, String) -> URL?
+    /// Asks the user where to save an export and in which format, given what
+    /// the panel should offer, and answers `nil` when they cancel.
+    private let chooseExportDestination: @MainActor (TranscriptExportRequest) -> TranscriptExportChoice?
 
     /// The meeting whose derived state is currently attached.
     ///
@@ -249,15 +252,17 @@ final class HistoryModel {
     ///   - exporter: Copies a transcript to a location the user chose. The
     ///     default reaches the real filesystem; tests substitute one built on
     ///     a double.
-    ///   - chooseExportDestination: Asks the user where to save a copy. The
-    ///     default runs a system save panel; tests substitute a decision.
+    ///   - chooseExportDestination: Asks the user where to save an export and
+    ///     in which format. The default runs a system save panel with a
+    ///     Format menu; tests substitute a decision.
     init(
         service: HistoryService = HistoryService(),
         saveLocation: SaveLocationPersisting = SecurityScopedSaveLocationStore(),
         player: RetainedAudioPlayer? = nil,
         derived: DerivedSessionModel? = nil,
         exporter: TranscriptExporter = TranscriptExporter(),
-        chooseExportDestination: @escaping @MainActor (String, String) -> URL? = HistoryModel.runExportPanel
+        chooseExportDestination: @escaping @MainActor (TranscriptExportRequest) -> TranscriptExportChoice?
+            = TranscriptExportPanel.run
     ) {
         self.service = service
         self.saveLocation = saveLocation
@@ -582,33 +587,61 @@ final class HistoryModel {
     /// - Parameter session: The meeting.
     /// - Returns: `true` when Export is offered.
     func canExport(_ session: HistorySession) -> Bool {
-        session.status != .inProgress && !isExporting
+        session.status != .inProgress && !isExporting && !isChoosingExportDestination
     }
 
-    /// Asks where to save a copy of a meeting's transcript, and writes one
-    /// there.
+    /// Asks where to save a meeting's transcript, and in which format, and
+    /// writes it there.
     ///
-    /// Explicit from end to end: nothing is read until the user has chosen a
-    /// destination, a cancelled panel leaves no file and no state, and the
-    /// copy is the transcript's bytes exactly. The meeting folder is only read.
+    /// Explicit from end to end. Before the panel opens, only the meeting's
+    /// passage-timing sidecar is read, to say whether its Format menu can
+    /// offer subtitles; the transcript is read once the user has chosen a
+    /// destination and a format, and a cancelled panel leaves no file and no
+    /// state. The exact copy, chosen to begin with, is the transcript's bytes
+    /// exactly. The meeting folder is only read.
     ///
     /// - Parameters:
     ///   - session: The meeting to export.
     ///   - suggestedName: The file name the panel offers, when not the
     ///     meeting's own; trying again offers the name that failed.
-    func exportTranscript(of session: HistorySession, suggestedName: String? = nil) async {
+    ///   - format: The format the panel offers first: the exact copy, unless
+    ///     trying again, which offers the format that failed.
+    func exportTranscript(
+        of session: HistorySession,
+        suggestedName: String? = nil,
+        format: TranscriptExportFormat = .markdown
+    ) async {
         guard canExport(session) else { return }
-        let name = suggestedName ?? TranscriptExporter.suggestedFilename(for: session)
-        guard let target = chooseExportDestination(name, Self.exportMessage(for: session)) else { return }
+        isChoosingExportDestination = true
+        let subtitles = await exporter.subtitleAvailability(
+            for: session,
+            spanCount: document(for: session.id)?.spans.count ?? 0,
+            from: destination
+        )
+        let request = TranscriptExportRequest(
+            suggestedName: suggestedName ?? TranscriptExporter.suggestedFilename(for: session, format: format),
+            message: Self.exportMessage(for: session),
+            initialFormat: format,
+            subtitles: subtitles
+        )
+        let choice = chooseExportDestination(request)
+        isChoosingExportDestination = false
+        guard let choice else { return }
 
         exportState = .exporting(sessionID: session.id)
-        exportRetryName = nil
+        exportRetry = nil
         do {
-            let result = try await exporter.export(session, from: destination, to: target)
+            let result = try await exporter.export(
+                session,
+                as: choice.format,
+                displayName: session.labels.displayName,
+                from: destination,
+                to: choice.destination
+            )
             exportState = .exported(sessionID: session.id, result: result)
         } catch {
             let canTryAgain = (error as? TranscriptExportError)?.canTryAgain ?? true
-            exportRetryName = canTryAgain ? target.lastPathComponent : nil
+            exportRetry = canTryAgain ? choice : nil
             exportState = .failed(
                 sessionID: session.id,
                 message: (error as? LocalizedError)?.errorDescription
@@ -623,18 +656,23 @@ final class HistoryModel {
     /// - Returns: `true` when Try Again is offered.
     func canRetryExport(_ session: HistorySession) -> Bool {
         guard case let .failed(id, _) = exportState, id == session.id else { return false }
-        return exportRetryName != nil && canExport(session)
+        return exportRetry != nil && canExport(session)
     }
 
-    /// Asks again where to save a copy after an export failed, offering the
-    /// name that failed. The panel opens where it was last used, so the user
-    /// can free space, unlock a file or replace one and try the same place,
-    /// or choose another. A cancelled panel leaves the failure on screen.
+    /// Asks again where to save an export after one failed, offering the
+    /// name and format that failed. The panel opens where it was last used,
+    /// so the user can free space, unlock a file or replace one and try the
+    /// same place, or choose another. A cancelled panel leaves the failure on
+    /// screen.
     ///
     /// - Parameter session: The meeting whose export failed.
     func retryExport(of session: HistorySession) async {
-        guard canRetryExport(session) else { return }
-        await exportTranscript(of: session, suggestedName: exportRetryName)
+        guard canRetryExport(session), let retry = exportRetry else { return }
+        await exportTranscript(
+            of: session,
+            suggestedName: retry.destination.lastPathComponent,
+            format: retry.format
+        )
     }
 
     /// Forgets the last export's feedback.
@@ -648,33 +686,11 @@ final class HistoryModel {
     /// - Parameter session: The meeting being exported.
     /// - Returns: The message.
     nonisolated static func exportMessage(for session: HistorySession) -> String {
-        let copy = "ScribeKit saves an exact copy of this meeting's transcript. The meeting's own files are "
-            + "not changed, and nothing is uploaded."
+        let copy = "Markdown saves an exact copy of this meeting's transcript; the other formats are made "
+            + "from it. The meeting's own files are not changed, and nothing is uploaded."
         guard session.integrity.isWarning else { return copy }
-        return "This transcript has changed since ScribeKit closed it. The copy will be exactly what the "
-            + "file holds now. " + copy
-    }
-
-    /// Runs the system save panel for a transcript copy.
-    ///
-    /// The panel asks before replacing an existing file, which is the only way
-    /// an export can replace anything, and only at a location the user chose.
-    ///
-    /// - Parameters:
-    ///   - name: The suggested filename.
-    ///   - message: What the export does.
-    /// - Returns: The chosen destination, or `nil` when the user cancelled.
-    private static func runExportPanel(name: String, message: String) -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "Export Transcript"
-        panel.prompt = "Export"
-        panel.message = message
-        panel.nameFieldStringValue = name
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
+        return "This transcript has changed since ScribeKit closed it. The export will be made from the "
+            + "file as it is now. " + copy
     }
 
     /// Plays the retained audio around one review candidate.

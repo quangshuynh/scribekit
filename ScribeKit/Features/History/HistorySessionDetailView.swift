@@ -205,8 +205,8 @@ struct HistorySessionDetailView: View {
                   ? "Export Transcript…"
                   : "Export is available once the meeting has finished")
             .accessibilityLabel("Export Transcript")
-            .accessibilityHint("Save an exact copy of this meeting's transcript to a location you choose. "
-                               + "The meeting's own files are not changed.")
+            .accessibilityHint("Save this meeting's transcript to a location you choose, as an exact copy "
+                               + "or in another format. The meeting's own files are not changed.")
             .disabled(!model.canExport(session))
 
             if let audio = session.audio {
@@ -279,7 +279,7 @@ struct HistorySessionDetailView: View {
             ) {
                 HStack(spacing: Spacing.small) {
                     Button("Show in Finder") { model.showInFinder(result.destination) }
-                        .accessibilityHint("Reveal the exported copy in the Finder")
+                        .accessibilityHint("Reveal the exported file in the Finder")
                     Button("Dismiss") { model.dismissExportFeedback() }
                 }
             }
@@ -293,7 +293,7 @@ struct HistorySessionDetailView: View {
                 HStack(spacing: Spacing.small) {
                     if model.canRetryExport(session) {
                         Button("Try Again…") { Task { await model.retryExport(of: session) } }
-                            .accessibilityHint("Choose where to save the copy again")
+                            .accessibilityHint("Choose where to save the export again")
                     }
                     Button("Dismiss") { model.dismissExportFeedback() }
                 }
@@ -301,21 +301,58 @@ struct HistorySessionDetailView: View {
         }
     }
 
-    /// What a confirmed export says about the copy.
+    /// What a confirmed export says about the file it wrote.
     ///
-    /// - Parameter result: The confirmed copy.
+    /// The exact copy is described as one; every other format as what was
+    /// made from the transcript, with what the transcript's integrity says
+    /// about its source and, for JSON, why passage times were left out.
+    ///
+    /// - Parameter result: The confirmed export.
     /// - Returns: The message.
     static func exportSuccessMessage(for result: TranscriptExportResult) -> String {
         let size = Int64(result.byteCount).formatted(.byteCount(style: .file))
-        let base = "An exact copy (\(size)) was saved as “\(result.destination.lastPathComponent)”."
+        let name = result.destination.lastPathComponent
+        guard result.format != .markdown else {
+            let base = "An exact copy (\(size)) was saved as “\(name)”."
+            switch result.integrity {
+            case .verified:
+                return base + " It matches the checksum ScribeKit recorded when this meeting closed."
+            case .changed:
+                return base + " The transcript had changed since ScribeKit closed it, so the copy matches the "
+                    + "file as it is now, not as ScribeKit wrote it."
+            case .unverified:
+                return base
+            }
+        }
+
+        var message = "\(Self.exportedFileDescription(result.format)) (\(size)) was saved as “\(name)”."
         switch result.integrity {
         case .verified:
-            return base + " It matches the checksum ScribeKit recorded when this meeting closed."
+            message += " It was made from the transcript as ScribeKit closed it, which still matches the "
+                + "checksum recorded then."
         case .changed:
-            return base + " The transcript had changed since ScribeKit closed it, so the copy matches the file "
+            message += " The transcript had changed since ScribeKit closed it, so this was made from the file "
                 + "as it is now, not as ScribeKit wrote it."
         case .unverified:
-            return base
+            break
+        }
+        if let omitted = result.passageTimesOmitted {
+            message += " Passage times were left out. " + omitted.explanation
+        }
+        return message
+    }
+
+    /// What kind of file an export in a format is, to begin a sentence.
+    ///
+    /// - Parameter format: The format.
+    /// - Returns: The description.
+    private static func exportedFileDescription(_ format: TranscriptExportFormat) -> String {
+        switch format {
+        case .markdown: "An exact copy"
+        case .plainText: "A plain-text version"
+        case .json: "A JSON version"
+        case .subRip: "A SubRip subtitle file"
+        case .webVTT: "A WebVTT subtitle file"
         }
     }
 

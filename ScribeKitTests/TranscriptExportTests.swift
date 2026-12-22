@@ -502,20 +502,28 @@ struct TranscriptExportTests {
     // MARK: - History screen
 
     /// A History model over an in-memory folder holding one meeting, with an
-    /// exporter over in-memory files and a save panel that answers `target`.
+    /// exporter over in-memory files and a save panel that answers `answer`,
+    /// in `format` or whichever format the panel offered first, with that
+    /// format's extension.
     @MainActor
     private func makeModel(
         status: SessionRecoveryStatus = .completed,
-        answer: URL?
-    ) throws -> (HistoryModel, FakeExportFiles, () -> [String]) {
+        answer: URL?,
+        format: TranscriptExportFormat? = nil,
+        displayName: String? = nil
+    ) throws -> (HistoryModel, FakeExportFiles, () -> [TranscriptExportRequest]) {
         let store = FakeHistoryStore()
         let directory = saveFolder.appending(path: "2026-08-29-closures-walkthrough", directoryHint: .isDirectory)
         let text = TranscriptFixture.transcript(texts: ["A closure captures the variables it refers to."])
+        let sessionID = UUID()
+        if let displayName {
+            store.addDerived(try DerivedSessionState(sessionID: sessionID, displayName: displayName).encoded(), to: directory)
+        }
         try store.addSession(
             directory,
             in: saveFolder,
             metadata: SessionRecoveryMetadata(
-                sessionID: UUID(),
+                sessionID: sessionID,
                 title: "Closures Walkthrough",
                 startedAt: TranscriptFixture.startedAt,
                 sourceNames: ["QuickTime Player"],
@@ -531,17 +539,23 @@ struct TranscriptExportTests {
                              transcript: TranscriptFixture.transcript(title: "Standup", texts: ["Nothing."]))
         let files = FakeExportFiles()
         files.addTranscript(Data(text.utf8), at: SessionArtifactLayout(directory: directory).transcriptURL)
-        var names: [String] = []
+        var requests: [TranscriptExportRequest] = []
         let model = HistoryModel(
             service: HistoryService(store: store, access: FakeSecurityScopedAccess()),
             saveLocation: ExportSaveLocation(saveFolder),
             exporter: TranscriptExporter(files: files, access: FakeSecurityScopedAccess()),
-            chooseExportDestination: { name, _ in
-                names.append(name)
-                return answer
+            chooseExportDestination: { request in
+                requests.append(request)
+                let chosen = format ?? request.initialFormat
+                return answer.map {
+                    TranscriptExportChoice(
+                        destination: $0.deletingPathExtension().appendingPathExtension(chosen.fileExtension),
+                        format: chosen
+                    )
+                }
             }
         )
-        return (model, files, { names })
+        return (model, files, { requests })
     }
 
     @Test("Cancelling the save panel writes nothing and says nothing")
@@ -623,7 +637,8 @@ struct TranscriptExportTests {
         files.clearFaults()
         await model.retryExport(of: session)
 
-        #expect(names() == ["2026-08-29-closures-walkthrough.md", "copy.md"])
+        #expect(names().map(\.suggestedName) == ["2026-08-29-closures-walkthrough.md", "copy.md"])
+        #expect(names().map(\.initialFormat) == [.markdown, .markdown])
         guard case .exported = model.exportFeedback(for: session.id) else {
             Issue.record("Expected an exported state, got \(model.exportState)")
             return
@@ -664,6 +679,113 @@ struct TranscriptExportTests {
         #expect(panels().isEmpty)
         #expect(files.copy(at: target) == nil)
         #expect(model.exportState == .idle)
+    }
+
+    @Test("The panel offers every format, dims subtitles with the reason, and reads only timing.json first")
+    @MainActor
+    func panelOffersFormats() async throws {
+        let (model, files, requests) = try makeModel(answer: nil)
+        await model.load()
+        let session = try #require(model.documents.first { $0.session.status == .completed }?.session)
+
+        await model.exportTranscript(of: session)
+
+        let request = try #require(requests().first)
+        #expect(request.initialFormat == .markdown)
+        #expect(request.subtitles == .unavailable(.timingNotRecorded))
+        #expect(TranscriptExportFormat.allCases.filter(request.offers) == [.markdown, .plainText, .json])
+        #expect(request.subtitlesNote?.hasPrefix("Subtitles are not available for this meeting.") == true)
+        #expect(files.transcriptReads == 0)
+        #expect(files.timingReads == [session.directory.path(percentEncoded: false)])
+
+        // Times that fit the listed passages make the subtitle formats
+        // available too.
+        let timing = SessionPassageTiming(
+            sessionID: try #require(session.sessionID),
+            spans: [PassageTiming(spanIndex: 0, startSeconds: 1.25, endSeconds: 3.5)]
+        )
+        files.setPassageTiming(.recorded(try timing.encoded()), inMeetingAt: session.directory)
+        await model.exportTranscript(of: session)
+
+        #expect(requests().last?.subtitles == .available)
+        #expect(requests().last.map { TranscriptExportFormat.allCases.allSatisfy($0.offers) } == true)
+        #expect(requests().last?.subtitlesNote == nil)
+        #expect(model.exportState == .idle)
+    }
+
+    @Test("Choosing a format exports in it, naming the meeting's own name as the user's")
+    @MainActor
+    func chosenFormatIsExported() async throws {
+        let (model, files, _) = try makeModel(answer: target, format: .plainText, displayName: "Swift study group")
+        await model.load()
+        let session = try #require(model.documents.first { $0.session.status == .completed }?.session)
+        #expect(session.labels.displayName == "Swift study group")
+
+        await model.exportTranscript(of: session)
+
+        guard case let .exported(_, result) = model.exportFeedback(for: session.id) else {
+            Issue.record("Expected an exported state, got \(model.exportState)")
+            return
+        }
+        #expect(result.format == .plainText)
+        #expect(result.destination.lastPathComponent == "copy.txt")
+        let text = String(decoding: try #require(files.copy(at: result.destination)), as: UTF8.self)
+        #expect(text.contains("Display name (set by the user): Swift study group"))
+        #expect(text.contains("A closure captures the variables it refers to."))
+        #expect(HistorySessionDetailView.exportSuccessMessage(for: result).hasPrefix("A plain-text version"))
+    }
+
+    @Test("Trying again after a failed export offers the same name and format")
+    @MainActor
+    func retryKeepsTheFormat() async throws {
+        let (model, files, requests) = try makeModel(answer: target, format: .json)
+        files.failWrites(POSIXError(.ENOSPC))
+        await model.load()
+        let session = try #require(model.documents.first { $0.session.status == .completed }?.session)
+
+        await model.exportTranscript(of: session)
+        #expect(model.canRetryExport(session))
+        files.clearFaults()
+        await model.retryExport(of: session)
+
+        #expect(requests().map(\.suggestedName) == ["2026-08-29-closures-walkthrough.md", "copy.json"])
+        #expect(requests().map(\.initialFormat) == [.markdown, .json])
+        guard case let .exported(_, result) = model.exportFeedback(for: session.id) else {
+            Issue.record("Expected an exported state, got \(model.exportState)")
+            return
+        }
+        #expect(result.format == .json)
+        #expect(result.passageTimesOmitted == .timingNotRecorded)
+        #expect(HistorySessionDetailView.exportSuccessMessage(for: result).contains("Passage times were left out."))
+    }
+
+    @Test("While a panel is open, Export is not offered again")
+    @MainActor
+    func noSecondPanel() async throws {
+        let store = FakeHistoryStore()
+        let directory = saveFolder.appending(path: "2026-08-29-standup", directoryHint: .isDirectory)
+        try store.addSession(directory, in: saveFolder, metadata: nil,
+                             transcript: TranscriptFixture.transcript(title: "Standup", texts: ["Nothing."]))
+        var offeredWhileOpen: [Bool] = []
+        var model: HistoryModel?
+        var session: HistorySession?
+        model = HistoryModel(
+            service: HistoryService(store: store, access: FakeSecurityScopedAccess()),
+            saveLocation: ExportSaveLocation(saveFolder),
+            exporter: TranscriptExporter(files: FakeExportFiles(), access: FakeSecurityScopedAccess()),
+            chooseExportDestination: { _ in
+                if let model, let session { offeredWhileOpen.append(model.canExport(session)) }
+                return nil
+            }
+        )
+        let history = try #require(model)
+        await history.load()
+        session = try #require(history.documents.first?.session)
+
+        await history.exportTranscript(of: try #require(session))
+
+        #expect(offeredWhileOpen == [false])
+        #expect(history.canExport(try #require(session)))
     }
 
     @Test("The save panel warns before exporting a changed transcript, and only then")
