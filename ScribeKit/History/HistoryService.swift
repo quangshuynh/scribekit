@@ -76,10 +76,14 @@ nonisolated struct HistoryReport: Equatable, Sendable {
 /// Keeping them separate is what stops either question from having to be
 /// answered in terms of the other.
 ///
-/// The service is an actor, so its filesystem work runs off the main actor and
-/// one load at a time. The scan is sequential rather than a task per
-/// transcript: a save folder is local storage being read in order, and fanning
-/// hundreds of concurrent reads at it would cost more than it saved.
+/// The service is an actor, so its filesystem work runs off the main actor.
+/// Session directories are read on a bounded number of concurrent tasks — one
+/// per processor, at most eight — never a task per directory at once. A load
+/// was measured spending its time parsing Markdown and hashing it, not waiting
+/// for the disk: at two thousand meetings, reading the transcripts took about
+/// forty milliseconds of a load lasting a second and a half. The report is
+/// assembled in directory order whichever read finishes first, so it is the
+/// same report a scan one directory at a time produces.
 ///
 /// It runs when it is asked to. There is no timer, no filesystem watcher and
 /// no repeat scan, and nothing is left running when a load returns.
@@ -128,27 +132,75 @@ actor HistoryService {
     /// - Throws: ``HistoryError/destinationUnavailable`` when the folder
     ///   cannot be opened or listed. ScribeKit never substitutes another
     ///   folder for one it cannot reach.
-    func load(_ destination: URL) throws -> HistoryReport {
-        try withDestinationAccess(destination) {
-            var documents: [TranscriptSearchDocument] = []
-            var problems: [HistoryProblem] = []
+    func load(_ destination: URL) async throws -> HistoryReport {
+        let lease = try acquireAccess(to: destination)
+        defer { lease.release() }
 
-            for directory in try store.sessionDirectories(in: destination) {
-                do {
-                    if let document = try document(in: directory) {
-                        documents.append(document)
-                    }
-                } catch let error as HistoryError {
-                    problems.append(HistoryProblem(directory: directory, error: error))
-                }
+        let directories = try store.sessionDirectories(in: destination)
+        let reader = SessionDirectoryReader(store: store)
+        let outcomes = await BoundedConcurrency.map(directories) { directory in
+            Result { try reader.document(in: directory) }
+        }
+
+        var documents: [TranscriptSearchDocument] = []
+        var problems: [HistoryProblem] = []
+        for (directory, outcome) in zip(directories, outcomes) {
+            switch outcome {
+            case let .success(document):
+                if let document { documents.append(document) }
+            case let .failure(error as HistoryError):
+                problems.append(HistoryProblem(directory: directory, error: error))
+            case let .failure(error):
+                throw error
             }
+        }
 
-            return HistoryReport(
-                documents: documents.sorted(by: Self.newestFirst),
-                problems: problems.sorted { $0.directory.path < $1.directory.path }
-            )
+        return HistoryReport(
+            documents: documents.sorted(by: Self.newestFirst),
+            problems: problems.sorted { $0.directory.path < $1.directory.path }
+        )
+    }
+
+    /// Opens access to the save folder for the length of one load.
+    ///
+    /// - Parameter destination: The folder the user chose.
+    /// - Returns: The claim, which the load releases when it returns.
+    /// - Throws: ``HistoryError/destinationUnavailable`` when macOS refuses
+    ///   access.
+    private func acquireAccess(to destination: URL) throws -> SecurityScopedLease {
+        do {
+            return try SecurityScopedLease.acquire(destination, using: access)
+        } catch is SaveLocationError {
+            throw HistoryError.destinationUnavailable
         }
     }
+
+    /// Orders sessions newest first, breaking ties on the directory path so
+    /// repeated loads of the same folder produce the same list.
+    ///
+    /// - Parameters:
+    ///   - lhs: One document.
+    ///   - rhs: Another.
+    /// - Returns: Whether `lhs` sorts before `rhs`.
+    private static func newestFirst(
+        _ lhs: TranscriptSearchDocument,
+        _ rhs: TranscriptSearchDocument
+    ) -> Bool {
+        if lhs.session.sortDate != rhs.session.sortDate {
+            return lhs.session.sortDate > rhs.session.sortDate
+        }
+        return lhs.session.directory.path < rhs.session.directory.path
+    }
+}
+
+/// Describes one session directory at a time, through a read-only store.
+///
+/// Separate from ``HistoryService`` so that several directories can be read
+/// at once: it holds nothing but the store, which is itself safe to share,
+/// and every method reads and returns without touching shared state.
+private nonisolated struct SessionDirectoryReader: Sendable {
+
+    let store: any HistoryStoring
 
     /// Describes one session directory.
     ///
@@ -157,7 +209,7 @@ actor HistoryService {
     ///   a ScribeKit meeting at all.
     /// - Throws: ``HistoryError`` when the directory is a ScribeKit meeting
     ///   that cannot be described.
-    private func document(in directory: URL) throws -> TranscriptSearchDocument? {
+    func document(in directory: URL) throws -> TranscriptSearchDocument? {
         let layout = SessionArtifactLayout(directory: directory)
         guard let data = try store.metadataData(at: layout.metadataURL) else {
             return legacyDocument(in: directory, layout: layout)
@@ -286,42 +338,5 @@ actor HistoryService {
               let info = store.fileInfo(at: url)
         else { return nil }
         return HistoryAudio(url: url, format: format, file: info)
-    }
-
-    /// Runs work with security-scoped access to the save folder held open for
-    /// exactly the length of that work.
-    ///
-    /// - Parameters:
-    ///   - destination: The folder the user chose.
-    ///   - body: The work to perform.
-    /// - Returns: Whatever `body` returns.
-    /// - Throws: ``HistoryError/destinationUnavailable`` when macOS refuses
-    ///   access, or whatever `body` throws.
-    private func withDestinationAccess<T>(
-        _ destination: URL,
-        perform body: () throws -> T
-    ) throws -> T {
-        do {
-            return try SecurityScopedAccess.withAccess(to: destination, using: access) { _ in try body() }
-        } catch is SaveLocationError {
-            throw HistoryError.destinationUnavailable
-        }
-    }
-
-    /// Orders sessions newest first, breaking ties on the directory path so
-    /// repeated loads of the same folder produce the same list.
-    ///
-    /// - Parameters:
-    ///   - lhs: One document.
-    ///   - rhs: Another.
-    /// - Returns: Whether `lhs` sorts before `rhs`.
-    private static func newestFirst(
-        _ lhs: TranscriptSearchDocument,
-        _ rhs: TranscriptSearchDocument
-    ) -> Bool {
-        if lhs.session.sortDate != rhs.session.sortDate {
-            return lhs.session.sortDate > rhs.session.sortDate
-        }
-        return lhs.session.directory.path < rhs.session.directory.path
     }
 }

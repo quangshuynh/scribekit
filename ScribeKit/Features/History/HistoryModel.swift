@@ -171,6 +171,10 @@ final class HistoryModel {
     /// still on screen.
     private var selectedSessionID: URL?
 
+    /// Counts loads, so a load that finishes after a later one started
+    /// cannot replace the later one's listing with an older one.
+    private var loadGeneration = 0
+
     /// Creates the model.
     ///
     /// - Parameters:
@@ -246,12 +250,14 @@ final class HistoryModel {
     /// detaches it only when that session is no longer in the folder. A
     /// listing being rebuilt is not the user leaving a meeting.
     func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         player.stop()
         state = .loading
         index = .empty
         results = []
 
-        await readFolder()
+        guard await readFolder(generation: generation) else { return }
         refreshResults()
         await selectSession(selectedSessionID)
     }
@@ -261,29 +267,37 @@ final class HistoryModel {
     /// Split out so that every outcome — a bookmark that will not restore, no
     /// folder at all, a folder that will not list, or a successful read —
     /// leaves ``load()`` free to re-attach the selection afterwards.
-    private func readFolder() async {
+    ///
+    /// - Parameter generation: The load this read belongs to.
+    /// - Returns: `false` when a later load started while this one was
+    ///   reading, in which case nothing was changed and the later load owns
+    ///   the screen.
+    private func readFolder(generation: Int) async -> Bool {
         let folder: URL?
         do {
             folder = try saveLocation.restore()
         } catch {
             destination = nil
             state = .unavailable(message: Self.message(for: error))
-            return
+            return true
         }
         guard let folder else {
             destination = nil
             state = .unavailable(message: Self.message(for: HistoryError.noDestination))
-            return
+            return true
         }
 
         destination = folder
         do {
             let report = try await service.load(folder)
+            guard generation == loadGeneration else { return false }
             index = TranscriptSearchIndex(report.documents)
             state = .loaded(report)
         } catch {
+            guard generation == loadGeneration else { return false }
             state = .unavailable(message: Self.message(for: error))
         }
+        return true
     }
 
     /// The text of one session, for the detail pane's preview.
