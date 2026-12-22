@@ -493,4 +493,145 @@ struct TranscriptExportFaultTests {
         let meetingFiles = try FileManager.default.contentsOfDirectory(atPath: fixture.session.directory.path(percentEncoded: false))
         #expect(meetingFiles.sorted() == [".scribekit", "transcript.md"])
     }
+
+    // MARK: - Renditions
+
+    /// The rendition fixture's meeting written to a temporary save folder,
+    /// with its recorded passage times beside it unless told otherwise.
+    private struct MeetingOnDisk {
+        let root: URL
+        let saveFolder: URL
+        let exports: URL
+        let layout: SessionArtifactLayout
+        let session: HistorySession
+        let timing: Data
+
+        init(writesTiming: Bool = true) throws {
+            root = URL(filePath: NSTemporaryDirectory(), directoryHint: .isDirectory)
+                .appending(path: "ScribeKitRenditionFaults-\(UUID().uuidString)", directoryHint: .isDirectory)
+            saveFolder = root.appending(path: "Meetings", directoryHint: .isDirectory)
+            exports = root.appending(path: "Exports", directoryHint: .isDirectory)
+            layout = SessionArtifactLayout(
+                directory: saveFolder.appending(path: "2026-08-29-reunion-tokyo", directoryHint: .isDirectory)
+            )
+            try FileManager.default.createDirectory(at: layout.metadataDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
+            try RenditionFixture.bytes.write(to: layout.transcriptURL)
+            timing = try RenditionFixture.timing.encoded()
+            if writesTiming { try timing.write(to: layout.timingURL) }
+            session = HistorySession(
+                directory: layout.directory,
+                sessionID: RenditionFixture.sessionID,
+                title: "Réunion — 東京 🚀",
+                status: .completed,
+                startedAt: TranscriptFixture.startedAt,
+                endedAt: TranscriptFixture.startedAt.addingTimeInterval(120),
+                sourceNames: ["QuickTime Player", "Microsoft Teams"],
+                localeIdentifier: "en-US",
+                transcriptURL: layout.transcriptURL,
+                transcript: SessionFileInfo(byteCount: RenditionFixture.bytes.count, modifiedAt: nil),
+                audioRetention: nil,
+                audio: nil,
+                transcriptSeal: .sealing(RenditionFixture.bytes)
+            )
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        func exportsListing() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: exports.path(percentEncoded: false))) ?? []).sorted()
+        }
+
+        /// The transcript and the timing sidecar are exactly what was written.
+        func isIntact(writesTiming: Bool = true) -> Bool {
+            (try? Data(contentsOf: layout.transcriptURL)) == RenditionFixture.bytes
+                && (try? Data(contentsOf: layout.timingURL)) == (writesTiming ? timing : nil)
+        }
+    }
+
+    @Test("Every format is written through the real staged writer and lands whole")
+    func everyFormatLandsWhole() async throws {
+        let meeting = try MeetingOnDisk()
+        defer { meeting.remove() }
+        let recorder = StagingRecorder()
+        let goldens: [TranscriptExportFormat: String] = [
+            .markdown: RenditionFixture.markdown,
+            .plainText: RenditionFixture.plainText,
+            .json: RenditionFixture.json,
+            .subRip: RenditionFixture.subRip,
+            .webVTT: RenditionFixture.webVTT
+        ]
+
+        for format in TranscriptExportFormat.allCases {
+            let destination = meeting.exports.appending(path: "copy.\(format.fileExtension)")
+            let result = try await Self.exporter(Self.calls(recording: recorder)).export(
+                meeting.session,
+                as: format,
+                displayName: "Tokyo weekly sync",
+                from: meeting.saveFolder,
+                to: destination
+            )
+            let golden = Data(try #require(goldens[format]).utf8)
+            #expect(try Data(contentsOf: destination) == golden, "\(format)")
+            #expect(result.byteCount == golden.count)
+            #expect(result.integrity == .verified)
+        }
+
+        #expect(meeting.exportsListing() == ["copy.json", "copy.md", "copy.srt", "copy.txt", "copy.vtt"])
+        #expect(recorder.all.count == TranscriptExportFormat.allCases.count)
+        #expect(recorder.leftovers.isEmpty)
+        #expect(meeting.isIntact())
+    }
+
+    @Test("A subtitle export that fills the disk partway leaves the destination as it was and the meeting untouched")
+    func subtitleExportFillsDiskPartway() async throws {
+        let meeting = try MeetingOnDisk()
+        defer { meeting.remove() }
+        let destination = meeting.exports.appending(path: "copy.vtt")
+        try Self.earlier.write(to: destination)
+        let recorder = StagingRecorder()
+        var calls = Self.calls(recording: recorder)
+        let written = Shared(0)
+        let capacity = RenditionFixture.webVTT.utf8.count / 2
+        calls.write = { descriptor, buffer in
+            let room = capacity - written.withLock { $0 }
+            guard room > 0 else { throw POSIXError(.ENOSPC) }
+            let count = try StagedWriteSystemCalls.system.write(
+                descriptor, UnsafeRawBufferPointer(rebasing: buffer.prefix(room))
+            )
+            written.withLock { $0 += count }
+            return count
+        }
+
+        await #expect(throws: TranscriptExportError.notEnoughSpace) {
+            try await Self.exporter(calls).export(meeting.session, as: .webVTT, from: meeting.saveFolder, to: destination)
+        }
+
+        #expect(written.withLock { $0 } == capacity, "the write really did stop partway")
+        #expect(try Data(contentsOf: destination) == Self.earlier)
+        #expect(meeting.exportsListing() == ["copy.vtt"])
+        #expect(recorder.all.count == 1)
+        #expect(recorder.leftovers.isEmpty)
+        #expect(meeting.isIntact())
+    }
+
+    @Test("A refused subtitle export makes no staging folder and writes nothing")
+    func refusedSubtitlesStageNothing() async throws {
+        let meeting = try MeetingOnDisk(writesTiming: false)
+        defer { meeting.remove() }
+        let recorder = StagingRecorder()
+
+        await #expect(throws: TranscriptExportError.subtitlesUnavailable(.timingNotRecorded)) {
+            try await Self.exporter(Self.calls(recording: recorder)).export(
+                meeting.session,
+                as: .subRip,
+                from: meeting.saveFolder,
+                to: meeting.exports.appending(path: "copy.srt")
+            )
+        }
+
+        #expect(recorder.all.isEmpty)
+        #expect(meeting.exportsListing().isEmpty)
+        #expect(meeting.isIntact(writesTiming: false))
+    }
 }

@@ -5,6 +5,7 @@
 
 import Foundation
 import OSLog
+import UniformTypeIdentifiers
 
 /// Why a transcript could not be exported.
 ///
@@ -67,6 +68,16 @@ nonisolated enum TranscriptExportError: Error, Equatable, Sendable, LocalizedErr
     /// The copy was written and could not be read back to confirm it, so it
     /// was left where the user put it.
     case couldNotConfirm
+
+    /// Another format was asked for, and the transcript is not laid out the
+    /// way ScribeKit writes one, so its passages cannot be told apart from
+    /// the rest of the file. Nothing was written; an exact copy can still be
+    /// made.
+    case transcriptNotConvertible
+
+    /// Subtitles were asked for, and the meeting's recorded passage times
+    /// cannot support them, for this reason. Nothing was written.
+    case subtitlesUnavailable(SubtitleUnavailableReason)
 }
 
 nonisolated extension TranscriptExportError {
@@ -113,6 +124,12 @@ nonisolated extension TranscriptExportError {
             + "choose another location."
         case .couldNotConfirm:
             "A copy was written but could not be read back to confirm it matches. Check it before relying on it."
+        case .transcriptNotConvertible:
+            "This transcript is not laid out the way ScribeKit writes one, so it cannot be converted to another "
+            + "format. Nothing was written. An exact copy can still be exported."
+        case let .subtitlesUnavailable(reason):
+            reason.explanation + " Subtitles need a recorded start and end for every passage, so nothing was "
+            + "written."
         }
     }
 
@@ -120,11 +137,14 @@ nonisolated extension TranscriptExportError {
     ///
     /// A full disk, a refused or locked location, a file that appeared, or a
     /// copy that failed its check can all go differently a second time, or
-    /// somewhere else. A meeting still being written, or a transcript that is
-    /// missing or unreadable, cannot be fixed by choosing again.
+    /// somewhere else. A meeting still being written, a transcript that is
+    /// missing, unreadable or cannot be converted, or passage times that
+    /// cannot support subtitles, cannot be fixed by choosing again.
     var canTryAgain: Bool {
         switch self {
-        case .meetingNotFinished, .folderUnavailable, .transcriptMissing, .transcriptUnreadable: false
+        case .meetingNotFinished, .folderUnavailable, .transcriptMissing, .transcriptUnreadable,
+             .transcriptNotConvertible, .subtitlesUnavailable:
+            false
         default: true
         }
     }
@@ -145,26 +165,127 @@ nonisolated extension TranscriptExportError {
     }
 }
 
-/// A transcript copy that was written and confirmed.
+/// What a meeting's transcript can be exported as.
+///
+/// ``markdown`` is the exact copy: `transcript.md` byte for byte, which is the
+/// Markdown export and the default. Every other format is a rendition made
+/// from the same read of the same bytes, through the same staged and confirmed
+/// write. The subtitle formats are offered only when the meeting's recorded
+/// passage times support them; see ``TranscriptExporter/subtitleAvailability(for:spanCount:from:)``.
+nonisolated enum TranscriptExportFormat: String, CaseIterable, Identifiable, Sendable {
+
+    /// The canonical transcript, byte for byte.
+    case markdown
+
+    /// The title, the header's facts and every passage with its time, as
+    /// plain UTF-8 text.
+    case plainText
+
+    /// The meeting's recorded facts and its passages as structured JSON, with
+    /// passage times when they were recorded and pass every check.
+    case json
+
+    /// SubRip subtitles, one cue per passage, from recorded passage times.
+    case subRip
+
+    /// WebVTT subtitles, one cue per passage, from recorded passage times.
+    case webVTT
+
+    var id: String { rawValue }
+
+    /// The extension a file in this format is offered with.
+    var fileExtension: String {
+        switch self {
+        case .markdown: "md"
+        case .plainText: "txt"
+        case .json: "json"
+        case .subRip: "srt"
+        case .webVTT: "vtt"
+        }
+    }
+
+    /// The format's name, as a menu or a save panel shows it.
+    var displayName: String {
+        switch self {
+        case .markdown: "Markdown (Exact Copy)"
+        case .plainText: "Plain Text"
+        case .json: "JSON"
+        case .subRip: "SubRip Subtitles (SRT)"
+        case .webVTT: "WebVTT Subtitles (VTT)"
+        }
+    }
+
+    /// The type a save panel offers the file as.
+    var contentType: UTType {
+        switch self {
+        case .plainText: .plainText
+        case .json: .json
+        case .markdown, .subRip, .webVTT: UTType(filenameExtension: fileExtension) ?? .plainText
+        }
+    }
+
+    /// Whether the format places each passage in time, and so is made only
+    /// from recorded passage times that pass every check.
+    var isSubtitles: Bool {
+        switch self {
+        case .subRip, .webVTT: true
+        case .markdown, .plainText, .json: false
+        }
+    }
+}
+
+/// A transcript export that was written and confirmed.
 nonisolated struct TranscriptExportResult: Equatable, Sendable {
 
-    /// Where the copy is.
+    /// Where the file is.
     let destination: URL
 
-    /// How many bytes it holds, the same number the transcript held.
+    /// How many bytes it holds: for an exact copy, the same number the
+    /// transcript held.
     let byteCount: Int
 
-    /// Whether the transcript that was copied matched its seal.
+    /// Whether the transcript it was made from matched its seal.
     let integrity: TranscriptIntegrity
+
+    /// What the file was written as.
+    let format: TranscriptExportFormat
+
+    /// Why a JSON export carries no passage times; `nil` when it carries them,
+    /// and for every format that never does.
+    let passageTimesOmitted: SubtitleUnavailableReason?
+
+    /// Creates a result.
+    ///
+    /// - Parameters:
+    ///   - destination: Where the file is.
+    ///   - byteCount: How many bytes it holds.
+    ///   - integrity: Whether the transcript it was made from matched its seal.
+    ///   - format: What it was written as. The exact copy by default.
+    ///   - passageTimesOmitted: Why a JSON export carries no passage times.
+    init(
+        destination: URL,
+        byteCount: Int,
+        integrity: TranscriptIntegrity,
+        format: TranscriptExportFormat = .markdown,
+        passageTimesOmitted: SubtitleUnavailableReason? = nil
+    ) {
+        self.destination = destination
+        self.byteCount = byteCount
+        self.integrity = integrity
+        self.format = format
+        self.passageTimesOmitted = passageTimesOmitted
+    }
 }
 
 /// The filesystem operations an export needs, and nothing else.
 ///
-/// The read side reaches the transcript and nothing beside it; the write side
-/// reaches only the location the user picked in a save panel and a staging
-/// folder ScribeKit owns on that location's volume. None can address a
-/// session record, a sidecar or a recording, so an export has no path to any
-/// of them.
+/// The read side reaches the transcript and, for the formats that carry
+/// passage times, the passage-timing sidecar beside it — read, never written.
+/// The write side reaches only the location the user picked in a save panel
+/// and a staging folder ScribeKit owns on that location's volume. None can
+/// address the session record, the review or derived sidecars or a recording,
+/// and nothing can write inside a meeting folder, so an export has no path to
+/// change any of them.
 nonisolated protocol TranscriptExportFiling: Sendable {
 
     /// Reads a transcript's bytes, exactly as they are on disk.
@@ -175,6 +296,14 @@ nonisolated protocol TranscriptExportFiling: Sendable {
     ///   there, or ``TranscriptExportError/transcriptUnreadable`` when it
     ///   cannot be read.
     func readTranscript(at url: URL) throws -> Data
+
+    /// Reads a meeting's passage-timing sidecar, exactly as it is on disk.
+    ///
+    /// - Parameter directory: The meeting folder. Only `timing.json` inside
+    ///   its metadata directory is read.
+    /// - Returns: What is where the sidecar would be: nothing, something that
+    ///   could not be read, or its bytes.
+    func readPassageTiming(inMeetingAt directory: URL) -> PassageTimingEvidence
 
     /// Whether a directory is a ScribeKit meeting folder: one holding a
     /// transcript or ScribeKit's own metadata directory.
@@ -263,6 +392,13 @@ nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
         }
     }
 
+    func readPassageTiming(inMeetingAt directory: URL) -> PassageTimingEvidence {
+        let url = SessionArtifactLayout(directory: directory).timingURL
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return .absent }
+        guard let data = try? Data(contentsOf: url) else { return .unreadable }
+        return .recorded(data)
+    }
+
     func isMeetingDirectory(_ url: URL) -> Bool {
         let layout = SessionArtifactLayout(directory: url)
         return FileManager.default.fileExists(atPath: layout.transcriptURL.path(percentEncoded: false))
@@ -298,14 +434,24 @@ nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
     }
 }
 
-/// Copies a meeting's canonical transcript to a location the user chose.
+/// Copies a meeting's canonical transcript to a location the user chose, or
+/// writes it there as plain text, JSON or subtitles.
 ///
-/// The copy is the file, byte for byte: nothing is decoded, normalised,
+/// The exact copy is the file, byte for byte: nothing is decoded, normalised,
 /// re-encoded, summarised or annotated on the way, so Markdown, Unicode,
 /// line endings and timestamps arrive exactly as `transcript.md` holds them.
 /// The transcript is only read, and the meeting folder gains nothing: a
 /// destination inside a meeting folder, or the transcript itself, is refused
 /// before anything is written.
+///
+/// Every other format is a rendition of one read of the transcript — the read
+/// the integrity verdict is taken from — made by ``TranscriptRendition``, and
+/// is written through exactly the same staged, compared, published and
+/// confirmed path as the exact copy. Subtitles are made only from the
+/// meeting's recorded passage times, read in the same folder access and
+/// checked against that same read; when they cannot support subtitles, the
+/// export is refused with the reason and nothing is written. A time is never
+/// made up to fill the gap.
 ///
 /// The copy is written into a staging folder on the destination's volume,
 /// flushed, read back and compared with the bytes that were read, and only
@@ -328,7 +474,8 @@ nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
 /// copy, and the verdict travels with the result so the screen can say so.
 ///
 /// Everything is local. Nothing is uploaded, nothing is shared with another
-/// service, and nothing about the transcript but its length is logged.
+/// service, and nothing about the transcript but its length, the format and
+/// the outcome is logged.
 actor TranscriptExporter {
 
     private let files: any TranscriptExportFiling
@@ -355,11 +502,237 @@ actor TranscriptExporter {
     /// - Parameter session: The meeting.
     /// - Returns: A filename.
     nonisolated static func suggestedFilename(for session: HistorySession) -> String {
-        let name = session.directory.lastPathComponent
-        return (name.isEmpty ? "transcript" : name) + ".md"
+        suggestedFilename(for: session, format: .markdown)
     }
 
-    /// Exports one meeting's transcript.
+    /// The name an export is offered under: the meeting folder's own name
+    /// with the format's extension.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting.
+    ///   - format: What it will be written as.
+    /// - Returns: A filename.
+    nonisolated static func suggestedFilename(for session: HistorySession, format: TranscriptExportFormat) -> String {
+        let name = session.directory.lastPathComponent
+        return (name.isEmpty ? "transcript" : name) + "." + format.fileExtension
+    }
+
+    /// Whether a meeting can be exported as subtitles, for a screen deciding
+    /// whether to offer them.
+    ///
+    /// Cheap enough to ask whenever a meeting is shown: it reads `timing.json`
+    /// and nothing else, and takes the transcript's integrity from the verdict
+    /// History listed the meeting with and its passage count from the
+    /// transcript History parsed. An export checks everything again against
+    /// the transcript it reads, so a transcript that changed after it was
+    /// listed is refused then, whatever this said.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting, as History listed it.
+    ///   - spanCount: How many passages History found in its transcript.
+    ///   - saveFolder: The save folder it was found in, whose security-scoped
+    ///     access is held for exactly the length of the read.
+    /// - Returns: Whether subtitles can be offered, and why not when they
+    ///   cannot.
+    func subtitleAvailability(
+        for session: HistorySession,
+        spanCount: Int,
+        from saveFolder: URL?
+    ) -> SubtitleAvailability {
+        guard session.status != .inProgress else { return .unavailable(.meetingStillOpen) }
+        let evidence: PassageTimingEvidence
+        do {
+            evidence = try withFolderAccess(saveFolder) { files.readPassageTiming(inMeetingAt: session.directory) }
+        } catch {
+            return .unavailable(.timingUnreadable)
+        }
+        switch PassageTimingValidation.validate(
+            evidence,
+            for: session,
+            integrity: session.integrity,
+            spanCount: spanCount
+        ) {
+        case .success: return .available
+        case let .failure(reason): return .unavailable(reason)
+        }
+    }
+
+    /// Exports one meeting's transcript in a chosen format.
+    ///
+    /// ``TranscriptExportFormat/markdown`` is the exact copy, identical to
+    /// ``export(_:from:to:)``. Every other format is rendered from the same
+    /// read the integrity verdict is taken from and written through the same
+    /// confirmed path. The subtitle formats read the passage-timing sidecar
+    /// in the same folder access and are refused, with nothing written, when
+    /// it cannot support them; JSON reads it too and carries the times only
+    /// when they pass every check, saying why not when they do not. Plain
+    /// text never reads it.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting, as History listed it.
+    ///   - format: What to write.
+    ///   - displayName: The user's own name for the meeting, from its derived
+    ///     sidecar, or `nil`. Plain text and JSON label it as the user's and
+    ///     keep the recorded title; the other formats do not carry it.
+    ///   - saveFolder: The save folder it was found in, whose security-scoped
+    ///     access is held for exactly the length of the read and the write.
+    ///   - destination: Where the user asked for the file, in a save panel
+    ///     that asked before replacing a file already there.
+    /// - Returns: The confirmed file.
+    /// - Throws: ``TranscriptExportError`` describing why nothing, or nothing
+    ///   trustworthy, was written.
+    func export(
+        _ session: HistorySession,
+        as format: TranscriptExportFormat,
+        displayName: String? = nil,
+        from saveFolder: URL?,
+        to destination: URL
+    ) throws -> TranscriptExportResult {
+        guard format != .markdown else { return try export(session, from: saveFolder, to: destination) }
+        guard session.status != .inProgress else { throw TranscriptExportError.meetingNotFinished }
+
+        // Plain text never carries passage times, so it never reads them.
+        let readsTiming = format == .json || format.isSubtitles
+        let (data, evidence, replacingExisting) = try withFolderAccess(saveFolder) {
+            () throws -> (Data, PassageTimingEvidence, Bool) in
+            try Self.validate(
+                destination: destination,
+                for: session,
+                saveFolder: saveFolder,
+                isMeetingDirectory: { files.isMeetingDirectory($0) }
+            )
+            // What is there now is what the save panel asked about.
+            let replacingExisting = files.itemExists(at: destination)
+            let data = try files.readTranscript(at: session.transcriptURL)
+            let evidence = readsTiming ? files.readPassageTiming(inMeetingAt: session.directory) : .absent
+            return (data, evidence, replacingExisting)
+        }
+        let integrity = session.integrity(of: TranscriptSeal.sealing(data))
+
+        let (output, omitted) = try render(
+            data,
+            as: format,
+            session: session,
+            displayName: displayName,
+            integrity: integrity,
+            evidence: evidence
+        )
+
+        try withFolderAccess(saveFolder) {
+            try writeConfirmedCopy(output, to: destination, replacingExisting: replacingExisting)
+        }
+
+        ScribeKitLog.history.info(
+            "Transcript exported as \(format.rawValue, privacy: .public): \(output.count, privacy: .public) bytes"
+        )
+        return TranscriptExportResult(
+            destination: destination,
+            byteCount: output.count,
+            integrity: integrity,
+            format: format,
+            passageTimesOmitted: omitted
+        )
+    }
+
+    /// Renders one read of a transcript in the chosen format.
+    ///
+    /// - Parameters:
+    ///   - data: The transcript's bytes, as read.
+    ///   - format: What to render.
+    ///   - session: The meeting, as History listed it.
+    ///   - displayName: The user's own name for the meeting, or `nil`.
+    ///   - integrity: The verdict on `data`.
+    ///   - evidence: What the same folder access found where `timing.json`
+    ///     would be.
+    /// - Returns: The bytes to write, and why a JSON rendition carries no
+    ///   passage times.
+    /// - Throws: ``TranscriptExportError/transcriptNotConvertible`` when the
+    ///   bytes are not a ScribeKit transcript, or
+    ///   ``TranscriptExportError/subtitlesUnavailable(_:)`` when subtitles
+    ///   cannot be made.
+    private func render(
+        _ data: Data,
+        as format: TranscriptExportFormat,
+        session: HistorySession,
+        displayName: String?,
+        integrity: TranscriptIntegrity,
+        evidence: PassageTimingEvidence
+    ) throws -> (Data, SubtitleUnavailableReason?) {
+        switch format {
+        case .markdown:
+            // The exact copy is never rendered: it is the bytes that were read.
+            return (data, nil)
+
+        case .plainText:
+            let document = try Self.convertibleDocument(from: data)
+            let text = TranscriptRendition.plainText(of: document, session: session, displayName: displayName)
+            return (Data(text.utf8), nil)
+
+        case .json:
+            let document = try Self.convertibleDocument(from: data)
+            let timings = PassageTimingValidation.validate(
+                evidence,
+                for: session,
+                integrity: integrity,
+                spanCount: document.spans.count
+            )
+            let json: String
+            do {
+                json = try TranscriptRendition.json(
+                    of: document,
+                    session: session,
+                    displayName: displayName,
+                    integrity: integrity,
+                    timings: timings
+                )
+            } catch {
+                ScribeKitLog.history.error("Transcript export refused: the JSON could not be encoded")
+                throw TranscriptExportError.transcriptNotConvertible
+            }
+            guard case let .failure(reason) = timings else { return (Data(json.utf8), nil) }
+            ScribeKitLog.history.info("Transcript JSON carries no passage times: \(reason.code, privacy: .public)")
+            return (Data(json.utf8), reason)
+
+        case .subRip, .webVTT:
+            let document = try Self.convertibleDocument(from: data)
+            let validated = PassageTimingValidation.cues(
+                for: document,
+                evidence: evidence,
+                session: session,
+                integrity: integrity
+            )
+            switch validated {
+            case let .success(cues):
+                let text = format == .subRip ? TranscriptRendition.subRip(cues) : TranscriptRendition.webVTT(cues)
+                return (Data(text.utf8), nil)
+            case let .failure(reason):
+                ScribeKitLog.history.error("Subtitles refused: \(reason.code, privacy: .public); nothing was written")
+                throw TranscriptExportError.subtitlesUnavailable(reason)
+            }
+        }
+    }
+
+    /// Reads transcript bytes as a ScribeKit transcript whose passages can be
+    /// told apart, decoding them as History does.
+    ///
+    /// - Parameter data: The transcript's bytes.
+    /// - Returns: The parsed document.
+    /// - Throws: ``TranscriptExportError/transcriptNotConvertible`` when the
+    ///   bytes are not UTF-8 text or not in ScribeKit's layout.
+    private nonisolated static func convertibleDocument(from data: Data) throws -> TranscriptDocument {
+        guard let text = String(data: data, encoding: .utf8) else {
+            ScribeKitLog.history.error("Transcript export refused: the transcript is not UTF-8 text")
+            throw TranscriptExportError.transcriptNotConvertible
+        }
+        let document = TranscriptDocument.parse(text)
+        guard document.isScribeKitTranscript else {
+            ScribeKitLog.history.error("Transcript export refused: the transcript is not in ScribeKit's layout")
+            throw TranscriptExportError.transcriptNotConvertible
+        }
+        return document
+    }
+
+    /// Exports one meeting's transcript as an exact copy.
     ///
     /// - Parameters:
     ///   - session: The meeting, as History listed it.

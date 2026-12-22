@@ -6,6 +6,7 @@
 import Foundation
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 @testable import ScribeKit
 
 /// Export file operations in memory, able to fail or corrupt on demand, so the
@@ -33,6 +34,9 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
         var appearing: Data?
         var exchangeFails = false
         var publications: [StagedPublication] = []
+        var timings: [String: PassageTimingEvidence] = [:]
+        var timingReads: [String] = []
+        var transcriptReads = 0
     }
 
     private let state = Mutex(State())
@@ -48,6 +52,11 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
     /// Puts a file at a location before the export starts.
     func addFile(_ data: Data, at url: URL) {
         state.withLock { $0.files[url.path(percentEncoded: false)] = data }
+    }
+
+    /// Sets what reading a meeting folder's passage-timing sidecar finds.
+    func setPassageTiming(_ evidence: PassageTimingEvidence, inMeetingAt directory: URL) {
+        state.withLock { $0.timings[directory.path(percentEncoded: false)] = evidence }
     }
 
     func failStaging(_ error: any Error) { state.withLock { $0.stagingError = error } }
@@ -75,16 +84,35 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
     var publications: [StagedPublication] { state.withLock { $0.publications } }
     var transcriptBytes: [String: Data] { state.withLock { $0.transcripts } }
 
+    /// The meeting folders whose passage-timing sidecar was read, in order.
+    var timingReads: [String] { state.withLock { $0.timingReads } }
+
+    /// How many times a transcript was read.
+    var transcriptReads: Int { state.withLock { $0.transcriptReads } }
+
+    /// Every file written outside a staging folder.
+    var writtenFiles: [String: Data] { state.withLock { $0.files.filter { !$0.key.hasPrefix("/staging/") } } }
+
     /// Every path still under a staging folder.
     var stagedLeftovers: [String] {
         state.withLock { $0.files.keys.filter { $0.hasPrefix("/staging/") }.sorted() }
     }
 
     func readTranscript(at url: URL) throws -> Data {
-        guard let data = state.withLock({ $0.transcripts[url.path(percentEncoded: false)] }) else {
-            throw TranscriptExportError.transcriptMissing
+        let data = state.withLock { state in
+            state.transcriptReads += 1
+            return state.transcripts[url.path(percentEncoded: false)]
         }
+        guard let data else { throw TranscriptExportError.transcriptMissing }
         return data
+    }
+
+    func readPassageTiming(inMeetingAt directory: URL) -> PassageTimingEvidence {
+        state.withLock { state in
+            let path = directory.path(percentEncoded: false)
+            state.timingReads.append(path)
+            return state.timings[path] ?? .absent
+        }
     }
 
     func isMeetingDirectory(_ url: URL) -> Bool {
@@ -646,5 +674,442 @@ struct TranscriptExportTests {
         #expect(HistoryModel.exportMessage(for: changed).hasPrefix("This transcript has changed"))
         #expect(!HistoryModel.exportMessage(for: session()).contains("has changed"))
         #expect(HistoryModel.exportMessage(for: session()).contains("nothing is uploaded"))
+    }
+}
+
+@Suite("Transcript export formats")
+struct TranscriptExportFormatTests {
+
+    private let saveFolder = URL(filePath: "/Users/example/Meetings", directoryHint: .isDirectory)
+    private let earlier = Data("the user's earlier file".utf8)
+    private var meetingPath: String { RenditionFixture.directory.path(percentEncoded: false) }
+
+    private func destination(_ format: TranscriptExportFormat) -> URL {
+        URL(filePath: "/Users/example/Desktop/copy.\(format.fileExtension)")
+    }
+
+    /// The fixture meeting's transcript in place, and what reading its
+    /// passage-timing sidecar finds: its recorded times unless told otherwise.
+    private func meetingFiles(
+        transcript: Data = RenditionFixture.bytes,
+        timing: PassageTimingEvidence? = nil
+    ) throws -> FakeExportFiles {
+        let files = FakeExportFiles()
+        files.addTranscript(transcript, at: RenditionFixture.session().transcriptURL)
+        files.setPassageTiming(
+            try timing ?? .recorded(RenditionFixture.timing.encoded()),
+            inMeetingAt: RenditionFixture.directory
+        )
+        return files
+    }
+
+    private func exporter(
+        _ files: FakeExportFiles,
+        access: FakeSecurityScopedAccess = FakeSecurityScopedAccess()
+    ) -> TranscriptExporter {
+        TranscriptExporter(files: files, access: access)
+    }
+
+    private static func golden(_ format: TranscriptExportFormat) -> String {
+        switch format {
+        case .markdown: RenditionFixture.markdown
+        case .plainText: RenditionFixture.plainText
+        case .json: RenditionFixture.json
+        case .subRip: RenditionFixture.subRip
+        case .webVTT: RenditionFixture.webVTT
+        }
+    }
+
+    // MARK: - Writing each format
+
+    @Test("Each format is the rendition of one read, written through the staged and confirmed path",
+          arguments: [TranscriptExportFormat.plainText, .json, .subRip, .webVTT])
+    func eachFormatIsWritten(format: TranscriptExportFormat) async throws {
+        let files = try meetingFiles()
+        let target = destination(format)
+
+        let result = try await exporter(files).export(
+            RenditionFixture.session(),
+            as: format,
+            displayName: "Tokyo weekly sync",
+            from: saveFolder,
+            to: target
+        )
+
+        let expected = Data(Self.golden(format).utf8)
+        #expect(files.copy(at: target) == expected)
+        #expect(result == TranscriptExportResult(
+            destination: target,
+            byteCount: expected.count,
+            integrity: .verified,
+            format: format
+        ))
+        #expect(files.publications == [.created])
+        #expect(files.stagedLeftovers.isEmpty)
+        #expect(files.removals == ["/staging/1/"])
+        #expect(files.transcriptReads == 1)
+        #expect(files.timingReads == (format == .plainText ? [] : [meetingPath]))
+        #expect(files.transcriptBytes == [RenditionFixture.session().transcriptURL.path(percentEncoded: false): RenditionFixture.bytes])
+    }
+
+    @Test("Markdown is the exact copy, whichever call asks for it, and reads no passage times")
+    func markdownIsTheExactCopy() async throws {
+        let files = try meetingFiles()
+        let target = destination(.markdown)
+
+        let viaFormat = try await exporter(files).export(
+            RenditionFixture.session(),
+            as: .markdown,
+            displayName: "Never written into a copy",
+            from: saveFolder,
+            to: target
+        )
+        #expect(files.copy(at: target) == RenditionFixture.bytes)
+
+        let viaCopy = try await exporter(files).export(RenditionFixture.session(), from: saveFolder, to: target)
+
+        #expect(files.copy(at: target) == RenditionFixture.bytes)
+        #expect(viaFormat == viaCopy)
+        #expect(viaCopy == TranscriptExportResult(
+            destination: target,
+            byteCount: RenditionFixture.bytes.count,
+            integrity: .verified
+        ))
+        #expect(viaCopy.format == .markdown)
+        #expect(viaCopy.passageTimesOmitted == nil)
+        #expect(files.timingReads.isEmpty)
+    }
+
+    // MARK: - Times that cannot be used
+
+    @Test("Subtitles without recorded times are refused, and nothing is staged or written",
+          arguments: [TranscriptExportFormat.subRip, .webVTT])
+    func subtitlesWithoutTimesAreRefused(format: TranscriptExportFormat) async throws {
+        let files = try meetingFiles(timing: .absent)
+        let target = destination(format)
+        files.addFile(earlier, at: target)
+
+        await #expect(throws: TranscriptExportError.subtitlesUnavailable(.timingNotRecorded)) {
+            try await exporter(files).export(RenditionFixture.session(), as: format, from: saveFolder, to: target)
+        }
+
+        #expect(files.writtenFiles == [target.path(percentEncoded: false): earlier])
+        #expect(files.publications.isEmpty)
+        #expect(files.removals.isEmpty, "no staging folder was even made")
+    }
+
+    @Test("Subtitles for a transcript changed since it was sealed are refused, however good the times",
+          arguments: [TranscriptExportFormat.subRip, .webVTT])
+    func subtitlesForAChangedTranscriptAreRefused(format: TranscriptExportFormat) async throws {
+        let files = try meetingFiles(transcript: RenditionFixture.bytes + Data("An edit.\n".utf8))
+        let target = destination(format)
+
+        await #expect(throws: TranscriptExportError.subtitlesUnavailable(.transcriptChanged)) {
+            try await exporter(files).export(RenditionFixture.session(), as: format, from: saveFolder, to: target)
+        }
+
+        #expect(files.writtenFiles.isEmpty)
+        #expect(files.publications.isEmpty)
+    }
+
+    @Test("Subtitles are refused for each way recorded times can fail to fit")
+    func subtitleRefusalsCarryTheirReason() async throws {
+        let otherMeeting = SessionPassageTiming(sessionID: UUID(), spans: RenditionFixture.timing.spans)
+        let short = SessionPassageTiming(
+            sessionID: RenditionFixture.sessionID,
+            spans: Array(RenditionFixture.timing.spans.prefix(2))
+        )
+        let cases: [(PassageTimingEvidence, SubtitleUnavailableReason)] = [
+            (.unreadable, .timingUnreadable),
+            (.recorded(Data("{".utf8)), .timingDamaged),
+            (.recorded(Data(#"{"schemaVersion": 3}"#.utf8)), .timingFromNewerVersion(3)),
+            (.recorded(try otherMeeting.encoded()), .timingForAnotherMeeting),
+            (.recorded(try short.encoded()), .passageCountMismatch(recorded: 2, inTranscript: 3))
+        ]
+
+        for (evidence, reason) in cases {
+            let files = try meetingFiles(timing: evidence)
+            await #expect(throws: TranscriptExportError.subtitlesUnavailable(reason)) {
+                try await exporter(files).export(
+                    RenditionFixture.session(),
+                    as: .webVTT,
+                    from: saveFolder,
+                    to: destination(.webVTT)
+                )
+            }
+            #expect(files.writtenFiles.isEmpty)
+        }
+    }
+
+    @Test("JSON without usable times is still written, carries none, and says why")
+    func jsonWithoutTimesSaysWhy() async throws {
+        let files = try meetingFiles(timing: .absent)
+        let target = destination(.json)
+
+        let result = try await exporter(files).export(RenditionFixture.session(), as: .json, from: saveFolder, to: target)
+
+        #expect(result.format == .json)
+        #expect(result.passageTimesOmitted == .timingNotRecorded)
+        let json = String(decoding: try #require(files.copy(at: target)), as: UTF8.self)
+        #expect(json.contains(#""included" : false"#))
+        #expect(json.contains(#""reason" : "timingNotRecorded""#))
+        #expect(!json.contains("startSeconds\" :"))
+        #expect(!json.contains("endSeconds\" :"))
+    }
+
+    @Test("A changed transcript is still written as JSON, with its verdict and without times")
+    func changedTranscriptJSONCarriesItsVerdict() async throws {
+        let changed = RenditionFixture.bytes + Data("An edit.\n".utf8)
+        let files = try meetingFiles(transcript: changed)
+        let target = destination(.json)
+
+        let result = try await exporter(files).export(RenditionFixture.session(), as: .json, from: saveFolder, to: target)
+
+        #expect(result.integrity == .changed(expectedByteCount: RenditionFixture.bytes.count, observedByteCount: changed.count))
+        #expect(result.passageTimesOmitted == .transcriptChanged)
+        let json = String(decoding: try #require(files.copy(at: target)), as: UTF8.self)
+        #expect(json.contains(#""status" : "changed""#))
+        #expect(json.contains(#""reason" : "transcriptChanged""#))
+        #expect(!json.contains("startSeconds\" :"))
+    }
+
+    // MARK: - Refusals before anything is written
+
+    @Test("A transcript not in ScribeKit's layout cannot be converted, and nothing is written", arguments: [
+        TranscriptExportFormat.plainText, .json, .subRip, .webVTT
+    ])
+    func unconvertibleTranscriptIsRefused(format: TranscriptExportFormat) async throws {
+        for transcript in [Data("# Notes\n\nJust some notes.\n".utf8), Data([0xFF, 0xFE, 0x00, 0x41])] {
+            let files = try meetingFiles(transcript: transcript)
+
+            await #expect(throws: TranscriptExportError.transcriptNotConvertible) {
+                try await exporter(files).export(
+                    RenditionFixture.session(),
+                    as: format,
+                    from: saveFolder,
+                    to: destination(format)
+                )
+            }
+            #expect(files.writtenFiles.isEmpty)
+            #expect(files.removals.isEmpty)
+        }
+    }
+
+    @Test("A meeting still being written is refused in every format before anything is read",
+          arguments: TranscriptExportFormat.allCases)
+    func inProgressIsRefused(format: TranscriptExportFormat) async throws {
+        let files = try meetingFiles()
+
+        await #expect(throws: TranscriptExportError.meetingNotFinished) {
+            try await exporter(files).export(
+                RenditionFixture.session(status: .inProgress),
+                as: format,
+                from: saveFolder,
+                to: destination(format)
+            )
+        }
+        #expect(files.transcriptReads == 0)
+        #expect(files.timingReads.isEmpty)
+        #expect(files.writtenFiles.isEmpty)
+    }
+
+    @Test("Every format is refused at the destinations the exact copy is refused at",
+          arguments: [TranscriptExportFormat.plainText, .json, .subRip, .webVTT])
+    func destinationsAreValidated(format: TranscriptExportFormat) async throws {
+        let session = RenditionFixture.session()
+        let inside = RenditionFixture.directory.appending(path: "copy.\(format.fileExtension)")
+
+        let files = try meetingFiles()
+        await #expect(throws: TranscriptExportError.destinationInsideMeeting) {
+            try await exporter(files).export(session, as: format, from: saveFolder, to: inside)
+        }
+        await #expect(throws: TranscriptExportError.destinationIsTranscript) {
+            try await exporter(files).export(session, as: format, from: saveFolder, to: session.transcriptURL)
+        }
+        #expect(files.transcriptReads == 0)
+        #expect(files.writtenFiles.isEmpty)
+    }
+
+    // MARK: - The confirmed path
+
+    @Test("A rendition that does not match when read back is never published, and an earlier file survives")
+    func mismatchedRenditionIsNotPublished() async throws {
+        let files = try meetingFiles()
+        let target = destination(.webVTT)
+        files.addFile(earlier, at: target)
+        files.corruptStagedCopies()
+
+        await #expect(throws: TranscriptExportError.verificationFailed) {
+            try await exporter(files).export(RenditionFixture.session(), as: .webVTT, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.publications.isEmpty)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("A rendition that does not match where it landed is exchanged back, restoring the earlier file")
+    func mismatchedRenditionIsUndone() async throws {
+        let files = try meetingFiles()
+        let target = destination(.subRip)
+        files.addFile(earlier, at: target)
+        files.corruptPublishedCopies()
+
+        await #expect(throws: TranscriptExportError.verificationFailed) {
+            try await exporter(files).export(RenditionFixture.session(), as: .subRip, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("A rendition's write failure is classified like the exact copy's")
+    func renditionWriteFailureIsClassified() async throws {
+        let files = try meetingFiles()
+        let target = destination(.json)
+        files.addFile(earlier, at: target)
+        files.failPublishing(POSIXError(.ENOSPC))
+
+        await #expect(throws: TranscriptExportError.notEnoughSpace) {
+            try await exporter(files).export(RenditionFixture.session(), as: .json, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("A file that appears during a subtitle export is left alone and reported")
+    func appearingFileIsLeftAlone() async throws {
+        let files = try meetingFiles()
+        let target = destination(.subRip)
+        files.makeFileAppear(earlier)
+
+        await #expect(throws: TranscriptExportError.destinationExists) {
+            try await exporter(files).export(RenditionFixture.session(), as: .subRip, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    // MARK: - Availability
+
+    @Test("Subtitles are offered when the recorded times fit, and only timing.json is read to say so")
+    func subtitlesAreOffered() async throws {
+        let files = try meetingFiles()
+        let access = FakeSecurityScopedAccess()
+
+        let availability = await exporter(files, access: access).subtitleAvailability(
+            for: RenditionFixture.session(integrity: .verified),
+            spanCount: 3,
+            from: saveFolder
+        )
+
+        #expect(availability == .available)
+        #expect(availability.isAvailable)
+        #expect(files.transcriptReads == 0)
+        #expect(files.timingReads == [meetingPath])
+        #expect(files.writtenFiles.isEmpty)
+        #expect(access.started == [saveFolder])
+        #expect(access.isBalanced)
+    }
+
+    @Test("Subtitles are not offered, and the reason is given, when the times do not fit what History listed")
+    func subtitlesAreNotOffered() async throws {
+        let recorded = PassageTimingEvidence.recorded(try RenditionFixture.timing.encoded())
+        let cases: [(PassageTimingEvidence, TranscriptIntegrity, Int, SubtitleUnavailableReason)] = [
+            (.absent, .verified, 3, .timingNotRecorded),
+            (.unreadable, .verified, 3, .timingUnreadable),
+            (recorded, .changed(expectedByteCount: 10, observedByteCount: 11), 3, .transcriptChanged),
+            (recorded, .unverified(.notRecorded), 3, .transcriptUnverified(.notRecorded)),
+            (recorded, .verified, 2, .passageCountMismatch(recorded: 3, inTranscript: 2))
+        ]
+
+        for (evidence, integrity, spanCount, reason) in cases {
+            let files = try meetingFiles(timing: evidence)
+            let availability = await exporter(files).subtitleAvailability(
+                for: RenditionFixture.session(integrity: integrity),
+                spanCount: spanCount,
+                from: saveFolder
+            )
+            #expect(availability == .unavailable(reason))
+            #expect(!availability.isAvailable)
+            #expect(files.transcriptReads == 0)
+        }
+    }
+
+    @Test("A meeting still being written is not offered subtitles, and nothing is read")
+    func inProgressIsNotOffered() async throws {
+        let files = try meetingFiles()
+
+        let availability = await exporter(files).subtitleAvailability(
+            for: RenditionFixture.session(status: .inProgress),
+            spanCount: 3,
+            from: saveFolder
+        )
+
+        #expect(availability == .unavailable(.meetingStillOpen))
+        #expect(files.timingReads.isEmpty)
+    }
+
+    @Test("A save folder that cannot be opened offers no subtitles")
+    func refusedFolderOffersNoSubtitles() async throws {
+        let files = try meetingFiles()
+
+        let availability = await exporter(files, access: FakeSecurityScopedAccess(isGranted: false))
+            .subtitleAvailability(for: RenditionFixture.session(integrity: .verified), spanCount: 3, from: saveFolder)
+
+        #expect(availability == .unavailable(.timingUnreadable))
+        #expect(files.timingReads.isEmpty)
+    }
+
+    // MARK: - Names and messages
+
+    @Test("The offered names keep the meeting folder's name, with each format's extension")
+    func suggestedNames() {
+        let session = RenditionFixture.session()
+
+        #expect(TranscriptExporter.suggestedFilename(for: session) == "2026-08-29-reunion-tokyo.md")
+        #expect(TranscriptExportFormat.allCases.map { TranscriptExporter.suggestedFilename(for: session, format: $0) } == [
+            "2026-08-29-reunion-tokyo.md",
+            "2026-08-29-reunion-tokyo.txt",
+            "2026-08-29-reunion-tokyo.json",
+            "2026-08-29-reunion-tokyo.srt",
+            "2026-08-29-reunion-tokyo.vtt"
+        ])
+    }
+
+    @Test("Each format names itself, its extension and the type a save panel offers")
+    func formatsDescribeThemselves() {
+        let all = TranscriptExportFormat.allCases
+
+        #expect(all == [.markdown, .plainText, .json, .subRip, .webVTT])
+        #expect(all.map(\.fileExtension) == ["md", "txt", "json", "srt", "vtt"])
+        #expect(all.filter(\.isSubtitles) == [.subRip, .webVTT])
+        #expect(Set(all.map(\.displayName)).count == all.count)
+        #expect(Set(all.map(\.id)).count == all.count)
+        #expect(TranscriptExportFormat.markdown.displayName.contains("Exact Copy"))
+        #expect(TranscriptExportFormat.plainText.contentType == .plainText)
+        #expect(TranscriptExportFormat.json.contentType == .json)
+        #expect(TranscriptExportFormat.markdown.contentType.preferredFilenameExtension == "md")
+        #expect(TranscriptExportFormat.subRip.contentType.preferredFilenameExtension == "srt")
+        #expect(TranscriptExportFormat.webVTT.contentType.preferredFilenameExtension == "vtt")
+    }
+
+    @Test("The new refusals name no path, say nothing was written, and offer no retry")
+    func refusalMessages() throws {
+        let errors: [TranscriptExportError] = [
+            .transcriptNotConvertible,
+            .subtitlesUnavailable(.timingNotRecorded),
+            .subtitlesUnavailable(.transcriptChanged),
+            .subtitlesUnavailable(.passageCountMismatch(recorded: 2, inTranscript: 3)),
+            .subtitlesUnavailable(.timingFromNewerVersion(2))
+        ]
+
+        for error in errors {
+            let message = try #require(error.errorDescription)
+            #expect(!message.contains("/"))
+            #expect(message.localizedCaseInsensitiveContains("nothing was written"))
+            #expect(!error.canTryAgain)
+        }
+        #expect(TranscriptExportError.subtitlesUnavailable(.timingNotRecorded).errorDescription
+            == SubtitleUnavailableReason.timingNotRecorded.explanation
+            + " Subtitles need a recorded start and end for every passage, so nothing was written.")
     }
 }

@@ -400,6 +400,166 @@ struct TranscriptExportIntegrationTests {
         }
     }
 
+    // MARK: - Formats
+
+    /// What an exports folder holds, by name.
+    private func listing(_ folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).sorted()
+    }
+
+    @Test("A meeting recorded by the real writer is offered subtitles, timed by what the recogniser reported")
+    func recordedMeetingExportsAsSubtitles() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            let document = try #require(try await load(saveFolder).documents.first)
+            #expect(document.session.integrity == .verified)
+            #expect(document.spans.count == 2)
+            let before = try fingerprints(of: saveFolder)
+
+            let availability = await exporter().subtitleAvailability(
+                for: document.session,
+                spanCount: document.spans.count,
+                from: saveFolder
+            )
+            let srt = try await exporter().export(document.session, as: .subRip, from: saveFolder, to: exports.appending(path: "copy.srt"))
+            let vtt = try await exporter().export(document.session, as: .webVTT, from: saveFolder, to: exports.appending(path: "copy.vtt"))
+
+            #expect(availability == .available)
+            let first = document.spans[0].text
+            let second = document.spans[1].text
+            #expect(try Data(contentsOf: srt.destination) == Data((
+                "1\n00:00:00,000 --> 00:00:02,000\n\(first)\n\n"
+                + "2\n00:00:12,000 --> 00:00:14,000\n\(second)\n\n"
+            ).utf8))
+            #expect(try Data(contentsOf: vtt.destination) == Data((
+                "WEBVTT\n\n"
+                + "1\n00:00:00.000 --> 00:00:02.000\n\(first)\n\n"
+                + "2\n00:00:12.000 --> 00:00:14.000\n\(second)\n\n"
+            ).utf8))
+            #expect(srt.format == .subRip && vtt.format == .webVTT)
+            #expect(srt.byteCount == (try Data(contentsOf: srt.destination)).count)
+            // Reading the times, and writing from them, changed nothing in
+            // the meeting and added nothing to it.
+            #expect(try fingerprints(of: saveFolder) == before)
+            #expect(FileManager.default.fileExists(atPath: layout.timingURL.path(percentEncoded: false)))
+            #expect(try listing(exports) == ["copy.srt", "copy.vtt"])
+        }
+    }
+
+    @Test("Plain text and JSON carry a recorded meeting's words, its recorded facts and, in JSON, its times")
+    func recordedMeetingExportsAsTextAndJSON() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            let document = try #require(try await load(saveFolder).documents.first)
+            let before = try fingerprints(of: saveFolder)
+
+            let text = try await exporter().export(
+                document.session,
+                as: .plainText,
+                displayName: "Renamed by me",
+                from: saveFolder,
+                to: exports.appending(path: "copy.txt")
+            )
+            let json = try await exporter().export(
+                document.session,
+                as: .json,
+                displayName: "Renamed by me",
+                from: saveFolder,
+                to: exports.appending(path: "copy.json")
+            )
+
+            let plain = try String(contentsOf: text.destination, encoding: .utf8)
+            #expect(plain.hasPrefix("Closures Walkthrough\nDisplay name (set by the user): Renamed by me\nDate: "))
+            for span in document.spans {
+                #expect(plain.contains("\n\n\(span.timestampDescription)\n\(span.text)\n"))
+            }
+
+            struct Passage: Decodable { let index: Int; let text: String; let startSeconds: Double?; let endSeconds: Double? }
+            struct Rendition: Decodable {
+                let title: String
+                let userDisplayName: String?
+                let sessionID: UUID?
+                let passages: [Passage]
+            }
+            let decoded = try JSONDecoder().decode(Rendition.self, from: Data(contentsOf: json.destination))
+            #expect(json.passageTimesOmitted == nil)
+            #expect(decoded.title == "Closures Walkthrough")
+            #expect(decoded.userDisplayName == "Renamed by me")
+            #expect(decoded.sessionID == (try record(layout)).sessionID)
+            #expect(decoded.passages.map(\.index) == [0, 1])
+            #expect(decoded.passages.map(\.text) == document.spans.map(\.text))
+            #expect(decoded.passages.map(\.startSeconds) == [0, 12])
+            #expect(decoded.passages.map(\.endSeconds) == [2, 14])
+            #expect(try fingerprints(of: saveFolder) == before)
+        }
+    }
+
+    @Test("A changed transcript is offered no subtitles, is refused them at export, and nothing is written")
+    func changedTranscriptIsRefusedSubtitles() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            let original = try Data(contentsOf: layout.transcriptURL)
+            try (original + Data("Edited outside ScribeKit.\n".utf8)).write(to: layout.transcriptURL)
+            let document = try #require(try await load(saveFolder).documents.first)
+            let target = exports.appending(path: "copy.srt")
+
+            let availability = await exporter().subtitleAvailability(
+                for: document.session,
+                spanCount: document.spans.count,
+                from: saveFolder
+            )
+
+            #expect(availability == .unavailable(.transcriptChanged))
+            await #expect(throws: TranscriptExportError.subtitlesUnavailable(.transcriptChanged)) {
+                try await exporter().export(document.session, as: .subRip, from: saveFolder, to: target)
+            }
+            #expect(try listing(exports).isEmpty)
+        }
+    }
+
+    @Test("A transcript changed after it was offered subtitles is refused them at export, from the fresh read")
+    func exportRechecksWhatWasOffered() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            let document = try #require(try await load(saveFolder).documents.first)
+            let offered = await exporter().subtitleAvailability(
+                for: document.session,
+                spanCount: document.spans.count,
+                from: saveFolder
+            )
+            #expect(offered == .available)
+            try Data(TranscriptFixture.transcript(texts: ["Replaced.", "Entirely."]).utf8).write(to: layout.transcriptURL)
+
+            await #expect(throws: TranscriptExportError.subtitlesUnavailable(.transcriptChanged)) {
+                try await exporter().export(document.session, as: .webVTT, from: saveFolder, to: exports.appending(path: "copy.vtt"))
+            }
+            #expect(try listing(exports).isEmpty)
+        }
+    }
+
+    @Test("A meeting with no recorded passage times is offered no subtitles, and its JSON says why")
+    func meetingWithoutTimesIsOfferedNoSubtitles() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            try FileManager.default.removeItem(at: layout.timingURL)
+            let document = try #require(try await load(saveFolder).documents.first)
+
+            let availability = await exporter().subtitleAvailability(
+                for: document.session,
+                spanCount: document.spans.count,
+                from: saveFolder
+            )
+            let json = try await exporter().export(document.session, as: .json, from: saveFolder, to: exports.appending(path: "copy.json"))
+
+            #expect(availability == .unavailable(.timingNotRecorded))
+            #expect(json.passageTimesOmitted == .timingNotRecorded)
+            await #expect(throws: TranscriptExportError.subtitlesUnavailable(.timingNotRecorded)) {
+                try await exporter().export(document.session, as: .subRip, from: saveFolder, to: exports.appending(path: "copy.srt"))
+            }
+            #expect(try listing(exports) == ["copy.json"])
+        }
+    }
+
     @Test("A transcript moved or deleted after listing is reported missing, and nothing is written")
     func missingTranscriptIsReported() async throws {
         try await withFolders { saveFolder, exports in
