@@ -886,26 +886,35 @@ struct TranscriptExportTests {
         let directory = saveFolder.appending(path: "2026-08-29-standup", directoryHint: .isDirectory)
         try store.addSession(directory, in: saveFolder, metadata: nil,
                              transcript: TranscriptFixture.transcript(title: "Standup", texts: ["Nothing."]))
-        var offeredWhileOpen: [Bool] = []
-        var model: HistoryModel?
-        var session: HistorySession?
-        model = HistoryModel(
+        let probe = PanelProbe()
+        let history = HistoryModel(
             service: HistoryService(store: store, access: FakeSecurityScopedAccess()),
             saveLocation: ExportSaveLocation(saveFolder),
             exporter: TranscriptExporter(files: FakeExportFiles(), access: FakeSecurityScopedAccess()),
             chooseExportDestination: { _ in
-                if let model, let session { offeredWhileOpen.append(model.canExport(session)) }
+                if let model = probe.model, let session = probe.session {
+                    probe.offeredWhileOpen.append(model.canExport(session))
+                }
                 return nil
             }
         )
-        let history = try #require(model)
+        probe.model = history
         await history.load()
-        session = try #require(history.documents.first?.session)
+        let session = try #require(history.documents.first?.session)
+        probe.session = session
 
-        await history.exportTranscript(of: try #require(session))
+        await history.exportTranscript(of: session)
 
-        #expect(offeredWhileOpen == [false])
-        #expect(history.canExport(try #require(session)))
+        #expect(probe.offeredWhileOpen == [false])
+        #expect(history.canExport(session))
+    }
+
+    /// What the save panel saw of the screen while it was open.
+    @MainActor
+    private final class PanelProbe {
+        var model: HistoryModel?
+        var session: HistorySession?
+        var offeredWhileOpen: [Bool] = []
     }
 
     @Test("The save panel warns before exporting a changed transcript, and only then")
