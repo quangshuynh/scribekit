@@ -22,6 +22,7 @@ nonisolated final class FakeHistoryStore: HistoryStoring, @unchecked Sendable {
         var files: [String: SessionFileInfo] = [:]
         var transcripts: [String: String] = [:]
         var review: [String: Data] = [:]
+        var derived: [String: Data] = [:]
         var unreadableMetadata: Set<String> = []
         var unreadableTranscripts: Set<String> = []
         var listingFails = false
@@ -121,6 +122,20 @@ nonisolated final class FakeHistoryStore: HistoryStoring, @unchecked Sendable {
         }
     }
 
+    /// Plants the raw bytes of a session's derived sidecar.
+    ///
+    /// Bytes rather than a value, for the reason review bytes are: a test can
+    /// plant a damaged or foreign sidecar.
+    ///
+    /// - Parameters:
+    ///   - data: The sidecar's contents.
+    ///   - directory: The session directory it belongs to.
+    func addDerived(_ data: Data, to directory: URL) {
+        state.withLock {
+            $0.derived[Self.key(SessionArtifactLayout(directory: directory).derivedURL)] = data
+        }
+    }
+
     /// Removes a session directory from the save folder, as deleting it in the
     /// Finder between two listings would.
     ///
@@ -184,6 +199,10 @@ nonisolated final class FakeHistoryStore: HistoryStoring, @unchecked Sendable {
 
     func reviewData(at url: URL) -> Data? {
         state.withLock { $0.review[Self.key(url)] }
+    }
+
+    func derivedData(at url: URL) -> Data? {
+        state.withLock { $0.derived[Self.key(url)] }
     }
 
     func fileInfo(at url: URL) -> SessionFileInfo? {

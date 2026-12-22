@@ -75,10 +75,20 @@ extension DerivedSessionError: LocalizedError {
 /// The record is versioned from its first release, and ``schemaVersion`` is
 /// read on its own before anything else is interpreted, so a file written by a
 /// later ScribeKit is refused rather than misread as this one.
+///
+/// Version 2 adds a name the user gave the meeting and whether they pinned
+/// it. A record that uses neither is still written as version 1, key for key
+/// what ScribeKit 0.2.0 wrote, so a build that only knows version 1 goes on
+/// reading the notes and marks of every meeting the user has not renamed or
+/// pinned.
 nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
 
-    /// The schema version this build writes and is able to read.
-    static let currentSchemaVersion = 1
+    /// The newest schema version this build reads and writes.
+    static let currentSchemaVersion = 2
+
+    /// The oldest schema version this build reads, and the one it writes for
+    /// a record that neither names nor pins its meeting.
+    static let baseSchemaVersion = 1
 
     /// The version of the record's layout.
     let schemaVersion: Int
@@ -118,6 +128,21 @@ nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
     /// When ScribeKit last wrote the record, for the interface to show.
     let updatedAt: Date?
 
+    /// The name the user gave the meeting, shown in History in place of the
+    /// title it was recorded under, or `nil` when they gave none.
+    ///
+    /// The recorded title is not replaced: `session.json`, the transcript's
+    /// heading and the folder name keep it, and History keeps showing it
+    /// beside this one.
+    let displayName: String?
+
+    /// Present, and `true`, only when the user pinned the meeting, so a
+    /// record that was never pinned serialises exactly as version 1 did.
+    private let pinned: Bool?
+
+    /// Whether the user pinned the meeting to the top of History.
+    var isPinned: Bool { pinned == true }
+
     /// Creates a record.
     ///
     /// - Parameters:
@@ -131,24 +156,55 @@ nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
     ///   - reviewedSpanIndexes: Span indexes the user has marked reviewed.
     ///     Sorted and deduplicated here.
     ///   - updatedAt: When the record was written.
+    ///   - displayName: The name the user gave the meeting. Whitespace is
+    ///     normalised as ``normalizedDisplayName(_:)`` says, and a name that
+    ///     is empty afterwards is no name.
+    ///   - isPinned: Whether the user pinned the meeting.
     init(
-        schemaVersion: Int = DerivedSessionState.currentSchemaVersion,
+        schemaVersion: Int? = nil,
         sessionID: UUID,
         revision: UUID = UUID(),
         notes: String = "",
         reviewedSpanIndexes: [Int] = [],
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        displayName: String? = nil,
+        isPinned: Bool = false
     ) {
-        self.schemaVersion = schemaVersion
+        let name = displayName.flatMap(Self.normalizedDisplayName)
+        self.schemaVersion = schemaVersion ?? Self.schemaVersion(displayName: name, isPinned: isPinned)
         self.sessionID = sessionID
         self.revision = revision
         self.notes = notes
         self.reviewedSpanIndexes = Set(reviewedSpanIndexes).sorted()
         self.updatedAt = updatedAt
+        self.displayName = name
+        self.pinned = isPinned ? true : nil
     }
 
     /// Whether the user has put nothing into this meeting yet.
-    var isEmpty: Bool { notes.isEmpty && reviewedSpanIndexes.isEmpty }
+    var isEmpty: Bool { notes.isEmpty && reviewedSpanIndexes.isEmpty && displayName == nil && !isPinned }
+
+    /// The schema version a record is written under: the base version unless
+    /// it uses something only version 2 can hold.
+    ///
+    /// - Parameters:
+    ///   - displayName: The name the user gave the meeting, if any.
+    ///   - isPinned: Whether the meeting is pinned.
+    /// - Returns: The version.
+    static func schemaVersion(displayName: String?, isPinned: Bool) -> Int {
+        displayName == nil && !isPinned ? baseSchemaVersion : currentSchemaVersion
+    }
+
+    /// A display name as it is kept: every run of whitespace, line breaks
+    /// included, made one space, and the ends trimmed. Nothing else about the
+    /// user's wording changes.
+    ///
+    /// - Parameter name: What the user typed.
+    /// - Returns: The name, or `nil` when nothing but whitespace was typed.
+    static func normalizedDisplayName(_ name: String) -> String? {
+        let words = name.split(whereSeparator: \.isWhitespace)
+        return words.isEmpty ? nil : words.joined(separator: " ")
+    }
 
     /// Whether a review candidate has been marked as dealt with.
     ///
@@ -177,6 +233,23 @@ nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
         with(notes: notes, reviewedSpanIndexes: reviewedSpanIndexes)
     }
 
+    /// The same state with the meeting named, or its name removed.
+    ///
+    /// - Parameter displayName: The new name, or `nil` (or only whitespace)
+    ///   to show the recorded title again.
+    /// - Returns: The updated state.
+    func settingDisplayName(_ displayName: String?) -> DerivedSessionState {
+        with(notes: notes, reviewedSpanIndexes: reviewedSpanIndexes, displayName: displayName, isPinned: isPinned)
+    }
+
+    /// The same state with the meeting pinned or unpinned.
+    ///
+    /// - Parameter isPinned: Whether it is pinned.
+    /// - Returns: The updated state.
+    func settingPinned(_ isPinned: Bool) -> DerivedSessionState {
+        with(notes: notes, reviewedSpanIndexes: reviewedSpanIndexes, displayName: displayName, isPinned: isPinned)
+    }
+
     /// The state as it will be written: a new revision token and a fresh
     /// timestamp, so the next save can tell whether it is landing on this one.
     ///
@@ -188,7 +261,9 @@ nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
             revision: UUID(),
             notes: notes,
             reviewedSpanIndexes: reviewedSpanIndexes,
-            updatedAt: date
+            updatedAt: date,
+            displayName: displayName,
+            isPinned: isPinned
         )
     }
 
@@ -199,13 +274,25 @@ nonisolated struct DerivedSessionState: Codable, Equatable, Sendable {
     ///   - reviewedSpanIndexes: Span indexes marked reviewed.
     /// - Returns: The updated record.
     private func with(notes: String, reviewedSpanIndexes: [Int]) -> DerivedSessionState {
+        with(notes: notes, reviewedSpanIndexes: reviewedSpanIndexes, displayName: displayName, isPinned: isPinned)
+    }
+
+    /// Copies the record with new user state and its identity, revision and
+    /// timestamp unchanged. The schema version follows what the state uses.
+    private func with(
+        notes: String,
+        reviewedSpanIndexes: [Int],
+        displayName: String?,
+        isPinned: Bool
+    ) -> DerivedSessionState {
         DerivedSessionState(
-            schemaVersion: schemaVersion,
             sessionID: sessionID,
             revision: revision,
             notes: notes,
             reviewedSpanIndexes: reviewedSpanIndexes,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            displayName: displayName,
+            isPinned: isPinned
         )
     }
 }
@@ -264,7 +351,7 @@ nonisolated extension DerivedSessionState {
         guard let probe = try? decoder.decode(SchemaProbe.self, from: data) else {
             throw DerivedSessionError.malformed
         }
-        guard probe.schemaVersion == currentSchemaVersion else {
+        guard (baseSchemaVersion...currentSchemaVersion).contains(probe.schemaVersion) else {
             throw DerivedSessionError.unsupportedSchemaVersion(probe.schemaVersion)
         }
         guard let state = try? decoder.decode(DerivedSessionState.self, from: data) else {

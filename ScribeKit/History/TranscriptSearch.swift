@@ -9,6 +9,10 @@ import Foundation
 ///
 /// The order of the cases is the order results appear in, so ranking is a
 /// property of the model rather than a comparison function's private opinion.
+///
+/// A meeting the user renamed has two titles, the name they gave it and the
+/// title it was recorded under, and matches on whichever of the two matches
+/// more strongly. A meeting with no name has one, exactly as before.
 nonisolated enum HistoryMatchKind: Int, Comparable, Equatable, Sendable {
     /// No query was entered, so every session is shown.
     case unfiltered
@@ -191,8 +195,9 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
 
     /// What assistive technology reads for this result's row.
     ///
-    /// One sentence per fact, in the order the row shows them: the title, the
-    /// status as a word, the date, the capture mode when it is known, and for
+    /// One sentence per fact, in the order the row shows them: the name the
+    /// meeting is listed under, the title it was recorded under when the user
+    /// renamed it, whether it is pinned, the status as a word, the date, the capture mode when it is known, and for
     /// a match in speech, where it is, the excerpt verbatim and how many
     /// matches there are. The excerpt's highlight and the ellipses the row
     /// draws are presentation and are not read out.
@@ -200,7 +205,10 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
     /// - Parameter date: The row's date, as the row shows it.
     /// - Returns: The description.
     func accessibilityDescription(date: String) -> String {
-        var parts = ["\(session.title).", "\(session.status.displayName).", "\(date)."]
+        var parts = ["\(session.displayTitle)."]
+        if session.isRenamed { parts.append("Recorded as \(session.title).") }
+        if session.labels.isPinned { parts.append("Pinned.") }
+        parts += ["\(session.status.displayName).", "\(date)."]
         if let mode = session.knownCaptureMode { parts.append("\(mode.displayName).") }
         if let excerpt {
             parts.append("Match at \(excerpt.timestampDescription): \(excerpt.text)")
@@ -296,6 +304,26 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     func occurrences(of query: String, inDocument id: URL) -> [TranscriptFindMatch] {
         guard let entry = entries.first(where: { $0.document.id == id }) else { return [] }
         return TranscriptSearch.occurrences(of: query, in: entry.document.spans, folded: entry.folded)
+    }
+
+    /// The same index with one meeting's labels replaced.
+    ///
+    /// A rename or a pin changes what a meeting is called and where it is
+    /// listed, never its words, so the folded spans are kept and nothing is
+    /// prepared again.
+    ///
+    /// - Parameters:
+    ///   - id: The meeting's directory.
+    ///   - labels: Its new name and pin.
+    /// - Returns: The index, unchanged when the meeting is not in it.
+    func relabelling(_ id: URL, as labels: HistoryMeetingLabels) -> TranscriptSearchIndex {
+        TranscriptSearchIndex(
+            documents: documents.map { $0.id == id ? $0.labelled(labels) : $0 },
+            entries: entries.map { entry in
+                guard entry.document.id == id else { return entry }
+                return Entry(document: entry.document.labelled(labels), folded: entry.folded)
+            }
+        )
     }
 
     /// Runs `body` over each document and the folded form of its spans.
@@ -557,7 +585,9 @@ nonisolated enum TranscriptSearch {
         against document: TranscriptSearchDocument,
         folded: [[UInt8]?]
     ) -> (result: HistorySearchResult, firstSpan: Int)? {
-        let titleKind = titleKind(needle, title: document.session.title)
+        let titleKind = [document.session.labels.displayName, document.session.title]
+            .compactMap { $0.flatMap { Self.titleKind(needle, title: $0) } }
+            .min()
 
         var count = 0
         var excerpt: TranscriptExcerpt?

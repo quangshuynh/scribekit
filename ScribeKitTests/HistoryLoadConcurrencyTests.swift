@@ -142,6 +142,7 @@ private nonisolated final class GatedHistoryStore: HistoryStoring, @unchecked Se
     func sessionDirectories(in destination: URL) throws -> [URL] { try inner.sessionDirectories(in: destination) }
     func metadataData(at url: URL) throws -> Data? { try inner.metadataData(at: url) }
     func reviewData(at url: URL) -> Data? { inner.reviewData(at: url) }
+    func derivedData(at url: URL) -> Data? { inner.derivedData(at: url) }
     func fileInfo(at url: URL) -> SessionFileInfo? { inner.fileInfo(at: url) }
 
     func readTranscript(at url: URL) throws -> TranscriptReading {

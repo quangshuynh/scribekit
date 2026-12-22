@@ -246,7 +246,9 @@ private nonisolated struct SessionDirectoryReader: Sendable {
             transcriptSeal: metadata.transcriptSeal
         )
         return TranscriptSearchDocument(
-            session: session.verified(against: reading),
+            session: session
+                .verified(against: reading)
+                .labelled(labels(at: layout.derivedURL, sessionID: metadata.sessionID)),
             spans: document.spans,
             review: review(at: layout.reviewURL)
         )
@@ -264,6 +266,28 @@ private nonisolated struct SessionDirectoryReader: Sendable {
     private func review(at url: URL) -> SessionReviewMetadata? {
         guard let data = store.reviewData(at: url) else { return nil }
         return try? SessionReviewMetadata.decoded(from: data)
+    }
+
+    /// The name and pin the user gave a meeting, when its derived sidecar
+    /// can be read and belongs to it.
+    ///
+    /// A sidecar that is damaged, written by a newer ScribeKit, or naming
+    /// another meeting gives no labels, and the meeting is listed under the
+    /// title it was recorded with. Nothing is reported as a problem: the
+    /// detail pane reads the sidecar again when the meeting is opened and
+    /// says there what it found and left untouched. A legacy meeting, which
+    /// has no identity to attach a sidecar to, never has labels.
+    ///
+    /// - Parameters:
+    ///   - url: Where the sidecar would be.
+    ///   - sessionID: The identity the meeting's record carries.
+    /// - Returns: The labels, or none.
+    private func labels(at url: URL, sessionID: UUID) -> HistoryMeetingLabels {
+        guard let data = store.derivedData(at: url),
+              let state = try? DerivedSessionState.decoded(from: data),
+              state.sessionID == sessionID
+        else { return .none }
+        return HistoryMeetingLabels(state)
     }
 
     /// Describes a session directory that holds no record.
