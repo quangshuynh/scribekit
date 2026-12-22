@@ -5,18 +5,28 @@ Current working state of the repository. Keep this short and current; see
 
 ## Current milestone
 
-History export and transcript integrity (issues 32 and 35), on
-`feat/history-export-integrity`, unmerged. History exports an exact copy of a
-meeting's `transcript.md`, and a meeting that closes records a SHA-256 seal of
-its finished transcript in `session.json` that History checks on every load.
-See **Transcript seal**, **Transcript integrity** and **Transcript export**
-below. Built and unit-tested in CI only; the save panel, the sandboxed write,
-VoiceOver and keyboard use have not been exercised by hand on a Mac.
+Interval 34 — reliability, transcript management and History performance
+(issues 41, 42 and 43), on `interval/34-reliability-history-performance`,
+in pull request 44, unmerged. Exports are staged, checked and published in one step, and a failed
+one can be tried again. History reads the folder and searches off the main
+actor, abandoning a query the next keystroke replaces. Meetings can be
+renamed, pinned and sorted, and a passage copied. A transcript can be exported
+as plain text, JSON, SubRip or WebVTT beside the exact copy, with subtitles
+timed only by passage times recorded when the meeting closed. See **Transcript
+export**, **Export formats and passage timing**, **Meeting names, pins and
+sort** and **History performance** below, and **Interval 34** under
+Validation status.
 
-Interval 33 — speaker diarization feasibility, on
-`interval/33-speaker-diarization`, unmerged. Research only, decided
-**NO-GO** for the product: no application code, transcript format, session
-artifact or screenshot changed. See **Speaker diarization** below.
+History export and transcript integrity (issues 32 and 35) merged to `main` in
+pull request 40. History exports an exact copy of a meeting's `transcript.md`,
+and a meeting that closes records a SHA-256 seal of its finished transcript in
+`session.json` that History checks on every load. See **Transcript seal**,
+**Transcript integrity** and **Transcript export** below.
+
+Interval 33 — speaker diarization feasibility, merged to `main` in pull
+request 39. Research only, decided **NO-GO** for the product: no application
+code, transcript format, session artifact or screenshot changed. See
+**Speaker diarization** below.
 
 Interval 32 — UI visual system, merged to `main` (pull request 36) and
 unreleased, with its real-app pass (pull request 37). A presentation-only redesign on top of v0.2.0; capture,
@@ -1557,6 +1567,14 @@ expecting recognised text. A sentence that reads `---`, opens with `>` or looks
 like a heading therefore stays speech. The format did not have to promise that
 recognised words avoid punctuation, which it cannot.
 
+Recognised text can itself hold a blank line, which ends a Markdown paragraph
+but not the passage. Since Interval 34 the paragraphs that follow after blank
+lines belong to the span too, blank lines and all, until a line ScribeKit writes
+as structure: a clock line, a minute heading, a remark, a rule or a
+closing-block label. Only those later paragraphs are tested, because there the
+parser cannot tell a recognised `---` from the rule; the first is still taken
+whole.
+
 A span keeps the clock time and the minute heading exactly as written —
 `10:01:33` and `10:01 AM`. No offset is derived from them: the seconds line
 carries no period of its own and the heading above it does, so the pair is what
@@ -1754,27 +1772,175 @@ test fingerprints the folder across two loads with a changed transcript in it.
 ## Transcript export
 
 `TranscriptExporter` (an actor) reads `transcript.md` as `Data`, never as text,
-under security-scoped access to the save folder for the length of each step,
-and writes the same bytes to the save-panel URL with `Data.write(.atomic)`. It
-reads the copy back and compares it byte for byte; a mismatch removes the copy
-(`verificationFailed`), a copy that cannot be read back is left and reported
-(`couldNotConfirm`). The verdict is recomputed from the exported bytes, so a
-transcript changed after the listing is described as it is now.
+under security-scoped access to the save folder for the length of each step.
+Since Interval 34 nothing is written to the save-panel URL directly.
+`StagedFileWriter` writes the bytes in chunks of at most 1 MiB into a staging
+folder `FileManager` creates on the destination's own volume
+(`.itemReplacementDirectory`), flushes them with `fsync`, and the exporter reads
+them back and compares them before anything is published. Publication is one
+`renamex_np(2)`: `RENAME_EXCL` when nothing is there, `RENAME_SWAP` when the
+user agreed to replace a file, and a plain rename only where the volume refuses
+the flag (`ENOTSUP` / `EINVAL`). A replacement takes the earlier file's
+permission bits, with owner read kept for the check. The destination is then
+read back and compared again. A new copy that does not match is removed
+(`verificationFailed`); one that cannot be read back is reported and left
+(`couldNotConfirm`). An exchanged copy that does not match or cannot be read
+back is exchanged back, so the earlier file is in its place again
+(`verificationFailed`, `unconfirmedCopyTakenBack`). If that exchange fails, a
+copy known to be wrong is removed and the earlier file moved back with an
+exclusive rename; if that fails too, or the copy could not be read, the staging
+folder holding the earlier file is kept and the message, shown on screen and
+never logged, says where it is (`earlierFileNotRestored(keptAt:)`). A
+plain-rename replacement that does not match is removed, and the message says
+the earlier file was already replaced (`replacedCopyNotKept`). The staging
+folder is removed on every other path. System errors become
+a `StagedWriteFailure` — not enough space, permission denied, read-only volume,
+locked, appeared at the destination, not a file, other — from the code the
+system reported, never a guess, and the log carries only that case. A failure
+that choosing again could fix offers **Try Again…** with the same name and
+format; a meeting still being written, a missing or unreadable transcript and a
+format the meeting cannot support do not. The verdict is recomputed from the
+exported bytes, so a transcript changed after the listing is described as it is
+now.
+
+`StagedWriteSystemCalls` is the seam: tests inject a full disk partway through
+a write, a short or interrupted write, a lost flush or close, a refused rename
+and a volume that cannot exchange, against real files, and one test records
+the destination folder after every call. `Tools/ExportFaultCheck` runs the same
+writer outside the sandbox against real disk images.
 
 Refused before anything is read: an in-progress meeting; a non-file or
 directory URL; the transcript itself; anywhere inside the meeting's folder; and
 anywhere inside another subfolder of the save folder that holds a transcript or
-`.scribekit`. Paths are compared after resolving symbolic links. The save
-folder's own top level is allowed, because History lists directories only. The
+`.scribekit`. Paths are compared after resolving symbolic links, and a
+destination that is itself a link is checked both where it points and where it
+is, because publishing replaces the link rather than writing through it. The
+save folder's own top level is allowed, because History lists directories only. The
 save panel's own replace confirmation is the only way an export replaces a
 file.
 
 No Share menu: its destinations leave the Mac, and a sandboxed share of a
 security-scoped file would have to keep the folder lease open for however long
 another service takes to read it. No keyboard shortcut either: the file
-actions are drawn twice inside `ViewThatFits`, which would register one twice.
+actions are drawn twice inside `ViewThatFits`, which would register one twice;
+since Interval 34 **Export Transcript…** (⇧⌘E) is in the File menu instead.
 The result is shown under the actions, scoped to the meeting it was for, and
-posted as a VoiceOver announcement. Logs carry only byte counts and outcomes.
+posted as a VoiceOver announcement. Logs carry only the format, byte counts and
+outcomes.
+
+## Export formats and passage timing
+
+`TranscriptExportFormat` is `markdown`, `plainText`, `json`, `subRip` and
+`webVTT`. Markdown is the exact copy above and stays the default; every other
+format is rendered by `TranscriptRendition` from the one read of the transcript
+its integrity verdict comes from, through the transcript parser, and written by
+the same staged path. A passage's words are never reflowed, trimmed or
+corrected. JSON (`"format": "scribekit.transcript"`, version 1) writes a name
+the user gave the meeting as `userDisplayName`, beside the recorded title. A
+transcript the parser cannot read in ScribeKit's layout is refused for every
+format but Markdown (`transcriptNotConvertible`).
+
+Subtitle times come only from `.scribekit/timing.json` (`SessionPassageTiming`,
+schema version 1). `MarkdownTranscriptStore` keeps a span's start and end on the
+captured-media timeline only once the span reached the file, named by the index
+the parser gives it, and writes the record once when the meeting closes, best
+effort and atomically. It is source, like `review.json`; nothing rewrites it.
+`PassageTimingValidation` gates every use: the meeting finished, the record is
+readable and of a known schema, the transcript is verified against its seal from
+the bytes being exported, the record names this session, it times exactly the
+parsed spans once each, and every time is finite, non-negative, ends after it
+starts to the millisecond and starts no earlier than the passage before. The
+first failure is a `SubtitleUnavailableReason`; subtitles are refused with it
+and JSON is written without times (`passageTimesOmitted`). Times are rounded to
+the millisecond only in subtitles; JSON carries the recorded seconds. No time is
+derived from the transcript's wall-clock headings. Where the recorded times are
+themselves inexact (a recogniser restart, a non-numeric recogniser time) is in
+`docs/reference/passage-timing.md`.
+
+The save panel's accessory view (`TranscriptExportFormatChooser`) is a
+**Format** pop-up with Markdown chosen first. `subtitleAvailability` is worked
+out before the panel opens from `timing.json`, the listed integrity and the
+parsed span count — or, for a meeting History holds no parsed transcript for,
+from the transcript read in the same folder access — so SubRip and WebVTT are
+dimmed when they cannot be made,
+with the reason as their tooltip and in a note beneath the menu. Choosing a
+format sets `allowedContentTypes` and swaps an export extension in the name.
+While its name field is being edited the out-of-process panel can keep showing
+the previous extension; the URL it returns carries the chosen format's
+extension, and its own replace confirmation names that file.
+
+## Meeting names, pins and sort
+
+A meeting's name and pin are the user's, so they live in
+`.scribekit/derived.json` (`DerivedSessionState`) with notes and marks, never in
+`session.json`, the transcript's heading or the folder name, which keep the
+recorded title. The sidecar's schema version becomes 2 only for a record that
+uses either field; every other record is still written as version 1, key for key
+what 0.2.0 wrote, and 0.2.0 refuses a version 2 record without touching it.
+Every write starts from what is on disk, so a rename carries notes and marks
+through and a notes save keeps the labels. History reads labels through the
+read-only store when it loads the folder, and search matches the name as well as
+the recorded title. A damaged, newer or foreign sidecar gives no labels and
+stops nothing from listing. A meeting with no session record has no identity to
+label, so neither action is offered for it.
+
+The list sorts newest first, oldest first, by title in Finder's order or longest
+first, with a meeting of no recorded length last and pinned meetings first in
+every order; a non-empty search ranks by match instead. The order is an
+`@AppStorage` preference, `HistorySortOrder`. Rename… (⇧⌘R), Pin / Unpin (⇧⌘P),
+Export Transcript… (⇧⌘E) and Show Meeting in Finder are also in the File menu,
+through focused scene values. A secondary click on a passage's time copies its
+words verbatim, or after its time; nothing about the transcript changes.
+
+Writes to one meeting's sidecar take turns (`SerialTurns`, first in, first out
+on the main actor): a change made while another is still being written waits
+for it and reads the meeting again, so it is not refused as a change made
+elsewhere. Pin is a toggle decided when its turn comes, so choosing it twice
+quickly pins and then unpins.
+
+## History performance
+
+Issue 42. `Tools/HistoryBenchmark/run-benchmark.sh` writes synthetic English and
+French collections of 200, 1,000 and 2,000 meetings into the sandbox container's
+temporary directory and measures each load phase, index build, sequential and
+concurrent search, find, memory, and how long the main actor is held while
+loading and while typing. It runs only when asked for; ordinary test runs and CI
+skip it. The numbers are in `docs/PERFORMANCE.md`.
+
+Three changes, with matching, ranking and privacy unchanged:
+
+- The folder is read on a bounded number of tasks, one per processor less two,
+  at least one and at most eight, assembled in directory order under one lease
+  for the load. The reads block threads of the shared cooperative pool while
+  the disk answers, so two are left for the rest of the app, transcription
+  included. A load that a later one replaces is cancelled and stops before the
+  folders it has not reached; a name or pin written while it read is applied to
+  its listing once it is in.
+- A pure-ASCII query in a pure-ASCII span is found with `memchr` and `memcmp`,
+  byte for byte what the loop it replaced found, which a fuzz test checks. On
+  one thread it measured no faster than that loop; it is kept as no slower, and
+  could be removed.
+- Search runs off the main actor over several documents at once, each keystroke
+  cancels the search before it, and only the latest query's results are
+  applied. The list keeps the earlier results, says which query they answer,
+  and shows progress once a search has run for a quarter of a second. The
+  concurrent search ranks exactly what the sequential one does, checked over
+  English and French corpora, and the index is built off the main actor too.
+
+Measured before and after on the M1, two runs of each revision at 200, 1,000
+and 2,000 meetings: at 2,000 the folder is read in a third to two fifths of the
+time, the main actor is held for at most 15 ms while loading or typing (before,
+up to 0.6 s per keystroke in English and 9.8 s in French), and typing waits for
+one search instead of one per keystroke. Memory did not grow beyond what varies
+between runs. On one thread every search and the index build are unchanged: the
+gain is concurrency, the main actor and cancellation.
+
+Still linear: a span or a query with a character outside ASCII is compared
+through `String.range(of:options:)`, so French text and accented queries are
+the slowest searches, 3.7–4.6 s over 2,000 French meetings; they no longer hold
+the main actor while they run. For French the concurrent index build is slower
+than the one-thread build (89–91 ms against 49–54 ms at 2,000), though it is off
+the main actor.
 
 ## History UX
 
@@ -1933,7 +2099,7 @@ The line Interval 13 draws, and the one every later feature has to stay on:
 
 | Source, read-only | Derived, user-owned |
 | --- | --- |
-| `transcript.md`, retained audio, `session.json`, `review.json` | `.scribekit/derived.json` |
+| `transcript.md`, retained audio, `session.json`, `review.json`, `timing.json` | `.scribekit/derived.json` |
 | `HistoryStoring` — no method with a write side | `DerivedSessionStoring` — reads and writes one file |
 
 `HistoryStoring` was not given a write method. Notes and reviewed marks are
@@ -1998,7 +2164,10 @@ carry the same date. ScribeKit has one process and one History window, so this i
 not synchronisation: it is the smallest thing that makes an interleaved or
 external write a refusal with a message rather than silent data loss. There is no
 locking, no merge and no CRDT, and a refused save keeps the user's text so they
-can copy it out or reopen the meeting.
+can copy it out or reopen the meeting. Within ScribeKit, writes to one
+meeting's record take turns since Interval 34, so a second change made while
+the first is on its way to disk waits for it and starts from its revision; the
+revision check still refuses a write made by anything else.
 
 ## Notes UX
 
@@ -2099,6 +2268,61 @@ atomically, and reports a failure rather than presenting a partial file as a
 success. Nothing is uploaded and no entitlement was added.
 
 ## Validation status
+
+### Interval 34
+
+On the M1 MacBook Air (MacBookAir10,1, 16 GB), macOS 27.2.1, Xcode 27.2, the
+whole unit suite passes locally — 1,163 tests in 118 suites, with the History
+benchmark and the three soak tests skipped because they run only when asked
+for — and `mkdocs build --strict` passes; the pull request's CI run, on macOS
+26 with Xcode 26.6, is the record of the final state. Main had 973 tests in CI
+before the interval.
+
+The pull request's CI run at `9feb504`, on macOS 26 with Xcode 26.6, built the
+application and passed the same 1,163 tests, with the same four skipped, and
+the documentation check.
+
+The History benchmark ran twice at `6aadceb`, before the History changes, and
+twice at the final code, alternately, on this Mac while other work kept an
+application running in the iOS Simulator and built intermittently; see
+**History performance** and `docs/PERFORMANCE.md`. The first run of the final
+code took its memory sample after three more index builds than the earlier
+revision, which `ca8746e` corrected; its memory figure is not used.
+
+A separate review of the finished interval found defects that were fixed, each
+with a test, before review: an earlier file deleted rather than put back when
+an exchanged export could not be read back, a replacement that lost its file's
+permissions, a link inside a meeting folder accepted as a destination, the
+words after a blank line inside a passage dropped by the parser, subtitles
+judged against a passage count of zero, a second label or notes write refused
+as a change made elsewhere, and a superseded load that kept reading. With the
+turn-taking made a pass-through, three of the new tests fail.
+
+Exercised by hand in a Debug build against a save folder of nine synthetic
+meetings written by the real writers, driven through the Accessibility API
+and, for the save panel's menus, the keyboard:
+
+- **Rename, pin and sort.** Pinned meetings stayed first under Longest First, a
+  meeting with no recorded length sorted last, and the order was remembered.
+  Every `transcript.md` and `session.json` had the same SHA-256 afterwards; the
+  only files that changed were `derived.json`.
+- **Export formats.** For a meeting with no `timing.json` the Format menu
+  offered Markdown, Plain Text and JSON, with SubRip and WebVTT dimmed and the
+  reason beneath. With a `timing.json` written for one meeting all five were
+  enabled and a WebVTT export wrote one cue per passage at the recorded times.
+  A plain-text export labelled the user's name as theirs. With the name field
+  still showing `.md`, the panel saved the chosen `.vtt`, and asked before
+  replacing an existing `.vtt`; declining wrote nothing.
+- **Not exercised:** VoiceOver by ear, keyboard-only use of the new controls, a
+  live meeting closing and writing `timing.json` from real recognition (covered
+  by tests that write meetings through the real `MarkdownTranscriptStore` with
+  scripted segments), and exports to network or removable volumes other than
+  the disk images below.
+
+`Tools/ExportFaultCheck`, outside the sandbox, against real disk images: a
+2 MB HFS+ volume reported not enough space and left the existing file intact;
+a read-only volume reported read-only; exFAT, which cannot exchange files,
+replaced and verified; APFS exchanged and verified.
 
 ### Interval 32 visual pass
 
@@ -3547,9 +3771,12 @@ intervals; the capture observations above were taken through the same path.
   exactly as it is; history does not fall back to reading the transcript beside
   it as a legacy session, because a record that exists is evidence that should
   be read, not routed around.
-- **History is read-only.** No rename, no delete, no editing, no tags and no
-  folders. The files are the user's to manage. Export writes an exact copy of a
-  transcript to a location the user picks, and nothing else.
+- **History writes nothing in a meeting folder but its derived sidecar.** No
+  file or folder is renamed — a name the user gives a meeting is kept in
+  `.scribekit/derived.json` with the notes — and there is no delete, no
+  transcript editing, no tags and no folders. The files are the user's to
+  manage. Export writes an exact copy or a converted format of a transcript to
+  a location the user picks, and nothing else.
 - **Integrity is evidence, not protection.** The seal sits in `session.json`,
   so editing both files makes a changed transcript verify; meetings recorded
   before seals existed, or stopped before they closed, cannot be verified;
@@ -3961,6 +4188,36 @@ distribution story is *build it from source*, and the README, the documentation
 and the release notes have to say that plainly rather than implying a download
 that does not exist. Either way ScribeKit is not released, and nothing here is
 a tag.
+
+## Interval 34's closing note
+
+**Done, with evidence.**
+
+- **Exports.** They are staged, checked and published in one step, and put an
+  earlier file back when they cannot be confirmed.
+- **History.** It reads, indexes and searches off the main actor at 2,000
+  meetings.
+- **Meetings.** They can be renamed, pinned and sorted without changing a
+  source file.
+- **Formats.** A transcript exports as plain text, JSON, SubRip or WebVTT, with
+  subtitles only where recorded times support them.
+- **Review.** A separate review found defects, and each was fixed with a test
+  before the pull request was opened.
+
+**Open, in the order it should be done.**
+
+1. **A human pass.** VoiceOver by ear, and keyboard-only use of Rename, Pin,
+   the sort menu, the Format menu and Try Again….
+2. **A live meeting.** One closing with real recognition and writing
+   `timing.json`, with its SubRip and WebVTT exports checked against the
+   recording.
+3. **Search through text that is not ASCII.** It is still linear and takes
+   seconds at 2,000 meetings. Folding that text once, when the index is built,
+   would let it take the byte path, measured with the same benchmark.
+4. **Real volumes.** Exports to an SMB share and to removable media, which only
+   disk images stood in for.
+5. **Screenshots.** The README and documentation screenshots predate the sort
+   control, Rename and Pin.
 
 ## Interval 30's closing note
 
