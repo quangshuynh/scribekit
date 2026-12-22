@@ -235,6 +235,10 @@ final class HistoryModel {
     /// cannot replace the later one's listing with an older one.
     private var loadGeneration = 0
 
+    /// Changes to names and pins take turns, so that one asked for while
+    /// another is still being written starts from what that one wrote.
+    private let labelTurns = SerialTurns()
+
     /// Creates the model.
     ///
     /// - Parameters:
@@ -445,7 +449,7 @@ final class HistoryModel {
     /// - Returns: Whether the name was saved.
     @discardableResult
     func rename(_ session: HistorySession, to name: String?) async -> Bool {
-        await updateLabels(of: session, failureTitle: "Couldn’t Rename “\(session.displayTitle)”") {
+        await updateLabels(of: session, failureTitle: { "Couldn’t Rename “\(session.displayTitle)”" }) {
             await $0.setDisplayName(name)
         }
     }
@@ -461,8 +465,27 @@ final class HistoryModel {
     @discardableResult
     func setPinned(_ pinned: Bool, for session: HistorySession) async -> Bool {
         let verb = pinned ? "Pin" : "Unpin"
-        return await updateLabels(of: session, failureTitle: "Couldn’t \(verb) “\(session.displayTitle)”") {
+        return await updateLabels(of: session, failureTitle: { "Couldn’t \(verb) “\(session.displayTitle)”" }) {
             await $0.setPinned(pinned)
+        }
+    }
+
+    /// Pins a meeting that is not pinned, and unpins one that is.
+    ///
+    /// Which of the two is decided when the change's turn comes, from what is
+    /// on disk then, not from the list as it stood when the command was
+    /// chosen: choosing Pin twice in quick succession pins the meeting and
+    /// then unpins it, as it would with a pause between.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: Whether the change was saved.
+    @discardableResult
+    func togglePinned(for session: HistorySession) async -> Bool {
+        var verb = session.labels.isPinned ? "Unpin" : "Pin"
+        return await updateLabels(of: session, failureTitle: { "Couldn’t \(verb) “\(session.displayTitle)”" }) {
+            let pinned = !$0.isPinned
+            verb = pinned ? "Pin" : "Unpin"
+            return await $0.setPinned(pinned)
         }
     }
 
@@ -518,32 +541,39 @@ final class HistoryModel {
     ///
     /// A failure changes nothing on screen but the alert that explains it.
     ///
+    /// Changes take turns: one asked for while another is still being
+    /// written waits for it, and then reads the meeting's state afresh, so it
+    /// is never refused as though something else had changed the sidecar.
+    ///
     /// - Parameters:
     ///   - session: The meeting.
-    ///   - failureTitle: What the alert says if the change cannot be saved.
+    ///   - failureTitle: What the alert says if the change cannot be saved,
+    ///     asked only then.
     ///   - change: The write, which reports whether it succeeded.
     /// - Returns: Whether the change was saved.
     private func updateLabels(
         of session: HistorySession,
-        failureTitle: String,
+        failureTitle: () -> String,
         _ change: (DerivedSessionModel) async -> Bool
     ) async -> Bool {
         guard canLabel(session) else { return false }
-        labelFailure = nil
-        let editor: DerivedSessionModel
-        if session.id == selectedSessionID, derived.sessionID == session.sessionID {
-            editor = derived
-        } else {
-            editor = derived.detachedEditor()
-            await editor.load(session, destination: destination)
-        }
+        return await labelTurns.run {
+            labelFailure = nil
+            let editor: DerivedSessionModel
+            if session.id == selectedSessionID, derived.sessionID == session.sessionID {
+                editor = derived
+            } else {
+                editor = derived.detachedEditor()
+                await editor.load(session, destination: destination)
+            }
 
-        guard await change(editor) else {
-            labelFailure = LabelFailure(title: failureTitle, message: editor.labelFailureMessage)
-            return false
+            guard await change(editor) else {
+                labelFailure = LabelFailure(title: failureTitle(), message: editor.labelFailureMessage)
+                return false
+            }
+            applyLabels(HistoryMeetingLabels(displayName: editor.displayName, isPinned: editor.isPinned), to: session.id)
+            return true
         }
-        applyLabels(HistoryMeetingLabels(displayName: editor.displayName, isPinned: editor.isPinned), to: session.id)
-        return true
     }
 
     /// Shows a meeting's new labels in the listing, the index and the

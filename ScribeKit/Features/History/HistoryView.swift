@@ -313,7 +313,7 @@ struct HistoryView: View {
     private func rowMenu(for session: HistorySession) -> some View {
         if model.canLabel(session) {
             Button(session.labels.isPinned ? "Unpin" : "Pin") {
-                Task { await model.setPinned(!session.labels.isPinned, for: session) }
+                Task { await model.togglePinned(for: session) }
             }
             Button("Rename…") {
                 model.beginRenaming(session)

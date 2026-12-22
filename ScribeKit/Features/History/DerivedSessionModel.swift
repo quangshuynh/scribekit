@@ -63,6 +63,9 @@ final class DerivedSessionModel {
     private(set) var saved: DerivedSessionState?
 
     private let service: DerivedSessionService
+    /// Writes take turns, so that one started while another is still on its
+    /// way to the disk starts from what that one wrote.
+    private let writeTurns = SerialTurns()
     private var directory: URL?
     private var destination: URL?
     /// The identity of the meeting whose state is loaded, or `nil` when
@@ -187,7 +190,7 @@ final class DerivedSessionModel {
     @discardableResult
     func setDisplayName(_ name: String?) async -> Bool {
         let wanted = name.flatMap(DerivedSessionState.normalizedDisplayName)
-        return await writeLabel(unchanged: wanted == saved?.displayName) { $0.settingDisplayName(wanted) }
+        return await writeLabel(unchanged: { wanted == saved?.displayName }) { $0.settingDisplayName(wanted) }
     }
 
     /// Pins the meeting to the top of History, or unpins it.
@@ -199,7 +202,7 @@ final class DerivedSessionModel {
     /// - Returns: Whether the pin on disk is now the one asked for.
     @discardableResult
     func setPinned(_ pinned: Bool) async -> Bool {
-        await writeLabel(unchanged: pinned == isPinned) { $0.settingPinned(pinned) }
+        await writeLabel(unchanged: { pinned == isPinned }) { $0.settingPinned(pinned) }
     }
 
     /// The name the user gave the meeting, as last saved.
@@ -283,39 +286,51 @@ final class DerivedSessionModel {
 
     /// Writes notes or a mark, saying under the editor if it failed.
     ///
+    /// Waits for any write already under way, and writes nothing if the
+    /// editor has moved to another meeting in the meantime.
+    ///
     /// - Parameter change: What this write changes.
     private func writeReportingFailure(_ change: (DerivedSessionState) -> DerivedSessionState) async {
-        guard state == .ready else { return }
-        failureMessage = nil
-        if case let .failed(error) = await write(change) {
-            failureMessage = Self.message(for: error)
+        guard state == .ready, let meeting = sessionID else { return }
+        await writeTurns.run {
+            guard state == .ready, sessionID == meeting else { return }
+            failureMessage = nil
+            if case let .failed(error) = await write(change) {
+                failureMessage = Self.message(for: error)
+            }
         }
     }
 
     /// Writes a name or a pin, keeping a failure for the caller to report.
     ///
+    /// Waits for any write already under way, then judges whether there is
+    /// anything to write against what that write left on disk.
+    ///
     /// - Parameters:
     ///   - unchanged: Whether the state on disk already says what was asked,
-    ///     so there is nothing to write.
+    ///     so there is nothing to write; asked once the write's turn comes.
     ///   - change: What this write changes.
     /// - Returns: Whether the state on disk now says what was asked.
     private func writeLabel(
-        unchanged: Bool,
+        unchanged: () -> Bool,
         _ change: (DerivedSessionState) -> DerivedSessionState
     ) async -> Bool {
         labelWriteFailure = nil
-        guard state == .ready else { return false }
-        guard !unchanged else { return true }
-        switch await write(change) {
-        case .written:
-            return true
-        case .notEditable:
-            return false
-        case let .failed(error):
-            labelWriteFailure = (error as? DerivedSessionError) == .writeFailed
-                ? Self.labelWriteFailedMessage
-                : Self.message(for: error)
-            return false
+        guard state == .ready, let meeting = sessionID else { return false }
+        return await writeTurns.run {
+            guard state == .ready, sessionID == meeting else { return false }
+            guard !unchanged() else { return true }
+            switch await write(change) {
+            case .written:
+                return true
+            case .notEditable:
+                return false
+            case let .failed(error):
+                labelWriteFailure = (error as? DerivedSessionError) == .writeFailed
+                    ? Self.labelWriteFailedMessage
+                    : Self.message(for: error)
+                return false
+            }
         }
     }
 
@@ -329,7 +344,12 @@ final class DerivedSessionModel {
     /// Every write starts from the state last saved — or an empty one for a
     /// meeting with no sidecar yet — and changes only what it is for, so
     /// saving notes keeps the meeting's name, pin and marks, and naming it
-    /// keeps the notes on disk rather than a draft.
+    /// keeps the notes on disk rather than a draft. Callers hold a turn of
+    /// ``writeTurns``, so no other write of this model's is under way.
+    ///
+    /// A write that reaches the disk after the editor has moved to another
+    /// meeting is not adopted: what is on screen belongs to the meeting
+    /// shown.
     ///
     /// - Parameter change: What this write changes.
     /// - Returns: What became of the write.
@@ -340,12 +360,15 @@ final class DerivedSessionModel {
 
         let base = saved ?? DerivedSessionState(sessionID: sessionID)
         do {
-            saved = try await service.save(
+            let written = try await service.save(
                 change(base),
                 in: directory,
                 destination: destination,
                 expectedRevision: saved?.revision
             )
+            if self.sessionID == sessionID, self.directory == directory {
+                saved = written
+            }
             return .written
         } catch {
             return .failed(error)

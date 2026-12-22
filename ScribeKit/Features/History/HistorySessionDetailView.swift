@@ -233,7 +233,7 @@ struct HistorySessionDetailView: View {
             .disabled(!model.canLabel(session))
 
             Button {
-                Task { await model.setPinned(!session.labels.isPinned, for: session) }
+                Task { await model.togglePinned(for: session) }
             } label: {
                 Label(session.labels.isPinned ? "Unpin" : "Pin",
                       systemImage: session.labels.isPinned ? "pin.slash" : "pin")

@@ -139,6 +139,44 @@ struct HistoryModelLabelsTests {
         #expect(model.derived.sessionID == nil)
     }
 
+    @Test("Choosing Pin twice in quick succession pins and then unpins, with no alert, selected or not",
+          arguments: [false, true])
+    func togglesTakeTurns(selected: Bool) async throws {
+        let store = try fixture.makeStore()
+        let model = makeModel(store, derivedStore: FakeDerivedSessionStore())
+        await model.load()
+        let oldest = try #require(model.results.last?.session)
+        if selected { await model.selectSession(oldest.id) }
+
+        async let first = model.togglePinned(for: oldest)
+        async let second = model.togglePinned(for: oldest)
+        let (firstSaved, secondSaved) = await (first, second)
+
+        #expect(firstSaved)
+        #expect(secondSaved)
+        #expect(model.labelFailure == nil)
+        #expect(model.document(for: oldest.id)?.session.labels.isPinned == false)
+    }
+
+    @Test("A rename asked for while a pin is still being written is saved after it, not refused")
+    func renameWaitsForPin() async throws {
+        let store = try fixture.makeStore()
+        let model = makeModel(store, derivedStore: FakeDerivedSessionStore())
+        await model.load()
+        let oldest = try #require(model.results.last?.session)
+
+        async let pinned = model.setPinned(true, for: oldest)
+        async let renamed = model.rename(oldest, to: "Closures, again")
+        let (wasPinned, wasRenamed) = await (pinned, renamed)
+
+        #expect(wasPinned)
+        #expect(wasRenamed)
+        #expect(model.labelFailure == nil)
+        let labels = model.document(for: oldest.id)?.session.labels
+        #expect(labels?.isPinned == true)
+        #expect(labels?.displayName == "Closures, again")
+    }
+
     @Test("Renaming the selected meeting shows the name everywhere and keeps it selected")
     func renameSelected() async throws {
         let store = try fixture.makeStore()

@@ -187,6 +187,28 @@ struct DerivedMeetingLabelsModelTests {
         #expect(state.isPinned)
     }
 
+    @Test("A name, a pin and notes asked for together are all written; none is refused as a change elsewhere")
+    func concurrentWritesTakeTurns() async throws {
+        let store = FakeDerivedSessionStore()
+        let model = makeModel(store)
+        await model.load(session(UUID()), destination: nil)
+        model.notesDraft = "Notes"
+
+        async let named = model.setDisplayName("Budget")
+        async let pinned = model.setPinned(true)
+        async let notes: Void = model.saveNotes()
+        let (wasNamed, wasPinned, _) = await (named, pinned, notes)
+
+        #expect(wasNamed)
+        #expect(wasPinned)
+        #expect(model.failureMessage == nil)
+        let state = try stored(store)
+        #expect(state.displayName == "Budget")
+        #expect(state.isPinned)
+        #expect(state.notes == "Notes")
+        #expect(store.writeCount == 3)
+    }
+
     @Test("Asking for what is already saved writes nothing")
     func unchangedLabelsWriteNothing() async {
         let store = FakeDerivedSessionStore()

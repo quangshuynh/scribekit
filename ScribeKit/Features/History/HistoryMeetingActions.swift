@@ -42,7 +42,7 @@ struct HistoryMeetingActions {
     func togglePin() {
         let session = session
         let model = model
-        Task { await model.setPinned(!session.labels.isPinned, for: session) }
+        Task { await model.togglePinned(for: session) }
     }
 
     /// Asks where to save an exact copy of the transcript.
