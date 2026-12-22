@@ -224,11 +224,17 @@ struct HistoryBenchmarkTests {
         for run in 1...3 {
             record("index.build run \(run)", ContinuousClock().measure { index = TranscriptSearchIndex(reportValue.documents) })
         }
+        for run in 1...3 {
+            let duration = await ContinuousClock().measure {
+                index = await TranscriptSearchIndex.building(reportValue.documents)
+            }
+            record("index.build.concurrent run \(run)", duration)
+        }
         let after = SoakProcessSampler.sample().footprintBytes
         record("memory.loadedAndIndexed", value: Double(after) - Double(before),
                note: "footprint delta in bytes, report and index held")
 
-        try measureSearch(index: index, language: language, corpus: corpus, record: record)
+        try await measureSearch(index: index, language: language, corpus: corpus, record: record)
 
         // Find in the document a linear lookup reaches last.
         if let last = reportValue.documents.last {
@@ -294,7 +300,7 @@ struct HistoryBenchmarkTests {
         language: HistoryCorpus.Language,
         corpus: HistoryCorpus.Summary,
         record: (String, Duration?, Double?, String?) -> Void
-    ) throws {
+    ) async throws {
         let rare = HistoryCorpus.rarePhrase(language)
         let common = HistoryCorpus.commonWord(language)
         let cases: [(String, String, HistoryCaptureFilter)] = [
@@ -311,6 +317,22 @@ struct HistoryBenchmarkTests {
             var count = 0
             let duration = slowest { count = TranscriptSearch.results(for: query, in: index, filter: filter).count }
             record("search.\(name)", duration, Double(count), nil)
+            if name == "rarePhrase" { #expect(count == 1) }
+        }
+
+        // The same queries as the History screen now runs them: off the main
+        // actor, over several documents at once. Slowest of five after one
+        // warm-up, as above.
+        for (name, query, filter) in cases {
+            var count = 0
+            var slowestRun = Duration.zero
+            for run in 0...5 {
+                let duration = try await ContinuousClock().measure {
+                    count = try await TranscriptSearch.concurrentResults(for: query, in: index, filter: filter).count
+                }
+                if run > 0 { slowestRun = max(slowestRun, duration) }
+            }
+            record("search.concurrent.\(name)", slowestRun, Double(count), nil)
             if name == "rarePhrase" { #expect(count == 1) }
         }
     }
@@ -345,7 +367,7 @@ struct HistoryBenchmarkTests {
             for: word,
             in: TranscriptSearchIndex(model.documents),
             filter: .all
-        ).map(\.id)
+        )
         monitor.start()
         let typingStart = ContinuousClock.now
         var keystrokeHeld = Duration.zero
@@ -356,12 +378,15 @@ struct HistoryBenchmarkTests {
         }
         let lastKeystroke = ContinuousClock.now
         let deadline = lastKeystroke + .seconds(30)
-        while model.results.map(\.id) != expected, ContinuousClock.now < deadline {
+        // Settled means the whole answer to the whole word: the same meetings
+        // with the same counts and excerpts, not an earlier prefix's results
+        // that happen to name the same meetings.
+        while model.results != expected, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }
         let settled = ContinuousClock.now
         let typingStall = monitor.stop()
-        #expect(model.results.map(\.id) == expected)
+        #expect(model.results == expected)
         record("model.typing.total", settled - typingStart, Double(word.count), "keystrokes 30 ms apart")
         record("model.typing.settleAfterLastKeystroke", settled - lastKeystroke, nil, nil)
         record("model.typing.longestKeystrokeSetter", keystrokeHeld, nil, "time inside query's setter")
