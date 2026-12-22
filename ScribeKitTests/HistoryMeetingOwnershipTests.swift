@@ -127,6 +127,7 @@ struct HistoryMeetingOwnershipTests {
         let history = try makeHistory()
         await history.load()
         history.query = "said last week"
+        await history.waitForSearch()
         #expect(history.results.count == 1)
         history.query = ""
         await history.load()

@@ -86,9 +86,10 @@ final class HistoryModel {
 
     /// What the user typed into the search field.
     ///
-    /// Setting it re-runs the search over the documents already in memory. No
-    /// file is read, so a keystroke costs a walk over text that is already
-    /// there.
+    /// Setting it starts a search over the documents already in memory, off
+    /// the main actor, and abandons the one before it. No file is read, and
+    /// typing never waits for matching: ``results`` keeps answering the
+    /// previous query until the new search finishes.
     var query = "" {
         didSet {
             guard query != oldValue else { return }
@@ -107,9 +108,31 @@ final class HistoryModel {
         }
     }
 
-    /// The sessions ``filter`` admits that match ``query``, best match first,
-    /// or every one it admits when nothing has been typed.
+    /// The sessions ``listedFilter`` admits that match ``listedQuery``, best
+    /// match first, or every one it admits when nothing has been typed.
+    ///
+    /// The same as ``query`` and ``filter`` except while ``isSearching``.
     private(set) var results: [HistorySearchResult] = []
+
+    /// The query ``results`` answers, as it was matched: trimmed, with runs of
+    /// whitespace made one space.
+    private(set) var listedQuery = ""
+
+    /// The filter ``results`` answers.
+    private(set) var listedFilter = HistoryCaptureFilter.all
+
+    /// Whether a search for the current query and filter is still running,
+    /// so ``results`` still answers earlier ones.
+    private(set) var isSearching = false
+
+    /// Whether that search has run long enough to say so on screen.
+    ///
+    /// Set a moment after a search starts rather than at once, so a search
+    /// that finishes within a frame or two never flashes a progress indicator.
+    private(set) var showsSearchProgress = false
+
+    /// How long a search runs before the screen says it is searching.
+    static let searchProgressDelay: Duration = .milliseconds(250)
 
     /// What the user typed into the selected transcript's find field.
     ///
@@ -170,6 +193,15 @@ final class HistoryModel {
     /// notes editor and the reviewed marks detached from a meeting that is
     /// still on screen.
     private var selectedSessionID: URL?
+
+    /// The search in flight, cancelled when another replaces it.
+    private var searchTask: Task<Void, Never>?
+
+    /// Waits to mark the search in flight as slow.
+    private var searchProgressTask: Task<Void, Never>?
+
+    /// Counts searches, so only the latest one's results are ever shown.
+    private var searchGeneration = 0
 
     /// Counts loads, so a load that finishes after a later one started
     /// cannot replace the later one's listing with an older one.
@@ -253,6 +285,7 @@ final class HistoryModel {
         loadGeneration += 1
         let generation = loadGeneration
         player.stop()
+        cancelSearch()
         state = .loading
         index = .empty
         results = []
@@ -267,6 +300,8 @@ final class HistoryModel {
     /// Split out so that every outcome — a bookmark that will not restore, no
     /// folder at all, a folder that will not list, or a successful read —
     /// leaves ``load()`` free to re-attach the selection afterwards.
+    ///
+    /// The index is built off the main actor, after the folder is read.
     ///
     /// - Parameter generation: The load this read belongs to.
     /// - Returns: `false` when a later load started while this one was
@@ -290,8 +325,9 @@ final class HistoryModel {
         destination = folder
         do {
             let report = try await service.load(folder)
+            let built = await TranscriptSearchIndex.building(report.documents)
             guard generation == loadGeneration else { return false }
-            index = TranscriptSearchIndex(report.documents)
+            index = built
             state = .loaded(report)
         } catch {
             guard generation == loadGeneration else { return false }
@@ -515,9 +551,73 @@ final class HistoryModel {
         revealedSpanIndex ?? find.current?.spanIndex
     }
 
+    /// Waits until ``results`` answers the current query and filter.
+    ///
+    /// For tests and measurement. The screen itself never waits: it keeps
+    /// showing the earlier results until the new ones arrive.
+    func waitForSearch() async {
+        while isSearching, let task = searchTask {
+            await task.value
+        }
+    }
+
     /// Re-runs the search over the documents in memory.
+    ///
+    /// Without a query, listing is a filter over documents already in order,
+    /// so it happens at once. With one, matching runs off the main actor, and
+    /// the search before it is cancelled: only the latest query's results are
+    /// ever shown, and a query typed past is not finished.
     private func refreshResults() {
-        results = TranscriptSearch.results(for: query, in: index, filter: filter)
+        cancelSearch()
+        let query = query
+        let filter = filter
+        let index = index
+        if TranscriptSearch.normalized(query).isEmpty {
+            show(TranscriptSearch.results(for: query, in: index, filter: filter), for: query, filter: filter)
+            return
+        }
+
+        let generation = searchGeneration
+        isSearching = true
+        searchTask = Task { [weak self] in
+            guard let found = try? await TranscriptSearch.concurrentResults(for: query, in: index, filter: filter),
+                  let self, generation == self.searchGeneration
+            else { return }
+            self.show(found, for: query, filter: filter)
+        }
+        searchProgressTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.searchProgressDelay)
+            guard !Task.isCancelled, let self, generation == self.searchGeneration, self.isSearching else { return }
+            self.showsSearchProgress = true
+        }
+    }
+
+    /// Shows the results of a finished search.
+    ///
+    /// - Parameters:
+    ///   - found: The results.
+    ///   - query: The query they answer.
+    ///   - filter: The filter they answer.
+    private func show(_ found: [HistorySearchResult], for query: String, filter: HistoryCaptureFilter) {
+        results = found
+        listedQuery = TranscriptSearch.normalized(query)
+        listedFilter = filter
+        isSearching = false
+        showsSearchProgress = false
+        searchProgressTask?.cancel()
+        searchProgressTask = nil
+        searchTask = nil
+    }
+
+    /// Abandons the search in flight, if there is one.
+    private func cancelSearch() {
+        searchGeneration += 1
+        searchTask?.cancel()
+        searchTask = nil
+        searchProgressTask?.cancel()
+        searchProgressTask = nil
+        isSearching = false
+        showsSearchProgress = false
     }
 
     /// Re-runs the find over the selected transcript, already in memory.

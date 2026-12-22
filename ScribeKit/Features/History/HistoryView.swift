@@ -145,6 +145,18 @@ struct HistoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("History unavailable. \(message)")
+        } else if model.results.isEmpty, model.isSearching {
+            // Nothing listed yet for the query being matched: say so once the
+            // search has taken long enough to notice, and claim nothing about
+            // the query before then.
+            centred {
+                if model.showsSearchProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Searching…")
+                        .textRole(.secondaryBody)
+                }
+            }
         } else if model.results.isEmpty {
             VStack(spacing: 0) {
                 problemsList
@@ -291,6 +303,7 @@ struct HistoryView: View {
     /// How many meetings are listed, and how many the folder holds.
     private var countDescription: String {
         guard model.unavailableMessage == nil, !model.isLoading else { return "" }
+        if model.showsSearchProgress { return "Searching…" }
         return Self.countDescription(
             listed: model.results.count,
             total: model.sessionCount,
@@ -298,16 +311,19 @@ struct HistoryView: View {
         )
     }
 
-    /// Whether a query or a filter is narrowing the list.
+    /// Whether a query or a filter is narrowing the list on screen.
+    ///
+    /// Judged by what the listed results answer rather than by what is in
+    /// the search field, which can be ahead of them while a search runs.
     private var isNarrowed: Bool {
-        !TranscriptSearch.normalized(model.query).isEmpty || model.filter != .all
+        !model.listedQuery.isEmpty || model.listedFilter != .all
     }
 
     /// What the list says when it has nothing to show.
     private var emptyListDescription: String {
         Self.emptyListDescription(
-            query: TranscriptSearch.normalized(model.query),
-            filter: model.filter,
+            query: model.listedQuery,
+            filter: model.listedFilter,
             sessionCount: model.sessionCount
         )
     }
