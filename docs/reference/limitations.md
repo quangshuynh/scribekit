@@ -33,8 +33,10 @@ are consequences of decisions, and several of them are deliberate.
   that were measured could not separate more than two voices, or two similar
   ones, reliably enough to show. ScribeKit also never identifies people by
   voice. See [Speaker Diarization Research](../development/speaker-diarization.md).
-- **No editing, renaming or deleting.** Transcript history is read-only; the
-  files are yours to manage in the Finder. Export writes an exact copy of a
+- **No editing or deleting, and no file is renamed.** A transcript is never
+  changed and its folder keeps its name; a name you give a meeting is kept in
+  its derived sidecar, beside your notes. The files are yours to manage in the
+  Finder. Export writes an exact copy of a
   transcript where you choose, or plain text, JSON or subtitles made from it;
   there is no Share menu and no PDF.
 - **Integrity checking is evidence, not protection.** The checksum ScribeKit

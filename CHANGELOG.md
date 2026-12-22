@@ -19,12 +19,23 @@ All notable changes to this project are documented in this file.
   from the transcript's clock times. Meetings recorded before this have none.
 - **Exports are staged, checked and published in one step.** An export is
   written to a staging folder on the destination's disk, read back and
-  compared, then moved into place and compared again, so the destination holds
-  either the whole export or what it held before. A full disk, a location
-  ScribeKit may not write to, a read-only disk, a locked file or a file that
-  appeared after you chose the location is reported, and nothing is written.
+  compared, then moved into place and compared again. A file you agreed to
+  replace is exchanged for the export in one step and put back if the export
+  then fails its check, and the replacement keeps its permissions. On a disk
+  that cannot exchange two files the earlier file is replaced outright, and an
+  earlier file that cannot be put back is kept, never deleted, and its place
+  named. A full disk, a location ScribeKit may not write to, a read-only disk,
+  a locked file or a file that appeared after you chose the location is
+  reported, and nothing is written.
 - **Try Again…** follows an export that failed for a reason that may clear,
   with the same name and format.
+- **A symbolic link inside a meeting folder is refused** as an export
+  destination, even one pointing elsewhere: the export would replace the link
+  with a file in the meeting folder.
+- **A blank line inside a passage no longer loses the words after it.** History's
+  search and preview, a copied passage and every format made from the
+  transcript keep a passage's words up to the next timestamp, heading or
+  remark. The transcript itself was never changed.
 
 ### Naming, pinning and sorting meetings
 
@@ -43,6 +54,10 @@ All notable changes to this project are documented in this file.
   preview copies its words verbatim, or after the time it was said.
 - **Menu commands for the selected meeting.** Rename, Pin, Export Transcript…
   (⇧⌘E) and Show Meeting in Finder are in the File menu.
+- Changes to a meeting's name, pin and notes take turns: one made while another
+  is still being written waits for it rather than being refused as a change
+  made elsewhere, and choosing Pin twice in quick succession pins and then
+  unpins.
 - `derived.json` becomes version 2 only for a meeting you rename or pin. Every
   other record is still written as version 1, key for key what 0.2.0 wrote,
   and 0.2.0 leaves a version 2 record untouched.

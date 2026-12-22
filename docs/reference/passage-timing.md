@@ -118,8 +118,9 @@ ever made to one. JSON carries the seconds exactly as they were recorded.
   then is counted twice and the passages after the restart are placed late by
   it. The interval is short and has not been measured.
 - **A time the recogniser does not state as a number is recorded as the start
-  of its run.** The checks above catch that when it leaves a passage ending
-  before it starts, or starting before the passage before it, but not always.
+  of its run.** A passage's end is its start plus its length, so when either is
+  not a number the end is not one either, and the passage ends no later than
+  it starts: the checks above always refuse it.
 - **Subtitles follow the recording, not the clock.** They count from the first
   captured frame and leave out time spent paused, so they line up with the
   meeting's retained recording. Another recording of the same meeting, started

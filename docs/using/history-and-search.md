@@ -166,15 +166,22 @@ and JSON are always offered.
 - Every format is written the same way. The file is first written to a private
   staging folder on the destination's disk, flushed, read back and compared
   with what was meant to be written, and only then moved into place in one
-  step, where it is read back and compared once more. The destination holds
-  either the whole export or what it held before: an export that does not
-  match is never left to be mistaken for the real thing, and a file you agreed
-  to replace is kept until its replacement is confirmed wherever the disk can
-  exchange two files in one step.
+  step, where it is read back and compared once more. An export that does not
+  match is never left to be mistaken for the real thing.
+- A file you agreed to replace is exchanged for the export in one step, and
+  exchanged back if the export then fails its check or cannot be read back, so
+  it is put back as it was. The replacement keeps the earlier file's
+  permissions, so a file only you could read stays that way. Two cases are
+  narrower. Some disks cannot exchange two files in one step; on one of those
+  the earlier file is replaced outright, so an export that then fails its
+  check leaves neither, and the message says so. And if an earlier file cannot
+  be put back, ScribeKit keeps it rather than deleting it, and the message says
+  where it is.
 - The save panel asks before replacing an existing file. ScribeKit refuses the
   meeting's own transcript as a destination, and anywhere inside a meeting
-  folder, so an export can never add to or replace a meeting's own files. A
-  copy directly in the save folder, beside the meeting folders, is allowed.
+  folder — a symbolic link there included, even one that points elsewhere —
+  so an export can never add to or replace a meeting's own files. A copy
+  directly in the save folder, beside the meeting folders, is allowed.
 - A meeting that is still being written cannot be exported until it finishes.
   A transcript that has gone missing or cannot be read is reported, and
   nothing is written. So is a full disk, a location ScribeKit may not write
@@ -258,5 +265,6 @@ the same size took 20 ms per keystroke, and finding within one three-hour
 transcript took under a millisecond; see
 [Performance](../PERFORMANCE.md#interval-31-history-search-and-transcript-find).
 
-There is no editor, no rename and no delete. The files are yours to manage in
-the Finder; export writes a copy only where you choose.
+There is no transcript editor and no delete, and no file or folder is ever
+renamed: a name you give a meeting is kept beside its notes. The files are
+yours to manage in the Finder; export writes a copy only where you choose.

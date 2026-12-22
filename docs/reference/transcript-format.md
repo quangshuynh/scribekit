@@ -28,7 +28,7 @@ Today, we are learning about closures in Swift.
 | `**Sources:**` | What was captured: the applications' names for App Audio, or `Microphone (<input name>)` for a [Microphone meeting](../using/microphone-transcription.md). |
 | `### <h:mm AM/PM>` | A minute heading, written when the minute bucket changes and never twice for the same minute. Gaps do not open one. |
 | `**<h:mm:ss AM/PM>**` | The wall-clock time of the finalised span that follows. |
-| Plain paragraphs | Recognised speech, exactly as it was finalised. |
+| Plain paragraphs | Recognised speech, exactly as it was finalised. A span's words run to the next timestamp, heading, remark or rule, so a blank line inside recognised text does not end the span. |
 | `> **...:**` blockquotes | ScribeKit's own structural remarks — gaps, pauses, resumes, capture interruptions. |
 | `> **Transcription gap:**` | One incident of untranscribed audio, written once when the incident ends. |
 | `---` then footer | `**Ended:**`, `**Duration:**`, and `**Captured:**` for a meeting that was paused. |
