@@ -917,10 +917,12 @@ actor TranscriptExporter {
     /// meeting folder.
     ///
     /// Paths are compared after symbolic links are resolved, so a link to the
-    /// meeting folder is the meeting folder. A destination directly in the
-    /// save folder is allowed — History lists folders, not files, so a copy
-    /// there is not mistaken for a meeting — and one in any meeting folder
-    /// below it is not.
+    /// meeting folder is the meeting folder. A destination that is itself a
+    /// link is checked twice: where the link points, and where the link is,
+    /// because the copy replaces the link rather than writing through it. A
+    /// destination directly in the save folder is allowed — History lists
+    /// folders, not files, so a copy there is not mistaken for a meeting —
+    /// and one in any meeting folder below it is not.
     ///
     /// - Parameters:
     ///   - destination: Where the user asked for the copy.
@@ -941,23 +943,37 @@ actor TranscriptExporter {
               !destination.lastPathComponent.isEmpty, destination.lastPathComponent != "/"
         else { throw TranscriptExportError.invalidDestination }
 
-        let target = resolved(destination)
-        if target == resolved(session.transcriptURL) {
+        let targets = [resolved(destination), placeWritten(destination)]
+        if targets.contains(resolved(session.transcriptURL)) {
             throw TranscriptExportError.destinationIsTranscript
         }
-        if isInside(target, resolved(session.directory)) {
+        let meeting = resolved(session.directory)
+        if targets.contains(where: { isInside($0, meeting) }) {
             throw TranscriptExportError.destinationInsideMeeting
         }
         guard let saveFolder else { return }
         let folder = resolved(saveFolder)
         // Anything deeper than the save folder's own level sits in one of its
         // subfolders; refuse it when that subfolder is a meeting.
-        guard isInside(target, folder), target.count > folder.count + 1 else { return }
-        let subfolder = URL(filePath: NSString.path(withComponents: Array(target.prefix(folder.count + 1))),
-                            directoryHint: .isDirectory)
-        if isMeetingDirectory(subfolder) {
-            throw TranscriptExportError.destinationInsideMeeting
+        for target in targets where isInside(target, folder) && target.count > folder.count + 1 {
+            let subfolder = URL(filePath: NSString.path(withComponents: Array(target.prefix(folder.count + 1))),
+                                directoryHint: .isDirectory)
+            if isMeetingDirectory(subfolder) {
+                throw TranscriptExportError.destinationInsideMeeting
+            }
         }
+    }
+
+    /// Where a copy is written: the location's folder with symbolic links
+    /// resolved, and its own name as it is, since a rename replaces a link
+    /// there rather than following it.
+    ///
+    /// - Parameter url: The location.
+    /// - Returns: Its components.
+    private nonisolated static func placeWritten(_ url: URL) -> [String] {
+        let standard = url.standardizedFileURL
+        let parent = standard.deletingLastPathComponent().resolvingSymlinksInPath()
+        return parent.appending(path: standard.lastPathComponent).standardizedFileURL.pathComponents
     }
 
     /// A location's path components with symbolic links resolved.

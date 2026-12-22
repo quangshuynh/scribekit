@@ -647,6 +647,27 @@ struct TranscriptExportIntegrationTests {
         }
     }
 
+    @Test("A link inside a meeting folder is refused even when it points outside, since the copy would replace it")
+    func linkInsideAMeetingIsRefused() async throws {
+        try await withFolders { saveFolder, exports in
+            let layout = try await recordMeeting(in: saveFolder)
+            let session = try #require(try await load(saveFolder).sessions.first)
+            let outside = exports.appending(path: "outside.md")
+            try Data("outside".utf8).write(to: outside)
+            let link = layout.directory.appending(path: "notes.md")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+            let before = try fingerprints(of: saveFolder)
+
+            await #expect(throws: TranscriptExportError.destinationInsideMeeting) {
+                try await exporter().export(session, from: saveFolder, to: link)
+            }
+            #expect(try fingerprints(of: saveFolder) == before)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false))
+                == outside.path(percentEncoded: false))
+            #expect(try Data(contentsOf: outside) == Data("outside".utf8))
+        }
+    }
+
     @Test("A copy beside the meetings in the save folder itself is allowed and lists as nothing")
     func saveFolderRootIsAllowed() async throws {
         try await withFolders { saveFolder, _ in

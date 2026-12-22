@@ -374,6 +374,27 @@ struct TranscriptExportFaultTests {
         #expect(recorder.leftovers.isEmpty)
     }
 
+    @Test("Replacing a file keeps who may read it, and a new file is readable as any new file is")
+    func replacementKeepsPermissions() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let path = fixture.destination.path(percentEncoded: false)
+        let exporter = Self.exporter(.system)
+
+        _ = try await exporter.export(fixture.session, from: fixture.saveFolder, to: fixture.destination)
+        #expect(try Self.permissions(at: path) == 0o644)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        _ = try await exporter.export(fixture.session, from: fixture.saveFolder, to: fixture.destination)
+        #expect(try Self.permissions(at: path) == 0o600)
+        #expect(try Data(contentsOf: fixture.destination) == Self.transcript)
+    }
+
+    private static func permissions(at path: String) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        return (attributes[.posixPermissions] as? NSNumber)?.intValue ?? -1
+    }
+
     @Test("A damaged replacement that cannot be exchanged back is removed, and the earlier file moved back")
     func failedRollBackMovesTheEarlierFileBack() async throws {
         let fixture = try Fixture()

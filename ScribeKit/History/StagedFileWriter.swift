@@ -283,6 +283,7 @@ nonisolated struct StagedFileWriter: Sendable {
                 throw StagedWriteFailure.destinationExists
             case .file:
                 if Self.isLocked(at: target) { throw StagedWriteFailure.destinationLocked }
+                Self.carryPermissions(from: target, to: source)
                 do {
                     try calls.rename(source, target, UInt32(RENAME_SWAP))
                     return .exchanged(previous: staged)
@@ -324,6 +325,24 @@ nonisolated struct StagedFileWriter: Sendable {
     static func isLocked(at path: String) -> Bool {
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         return attributes?[.immutable] as? Bool == true
+    }
+
+    /// Gives a staged file the permissions of the file it is about to
+    /// replace, so that replacing a file keeps who may read it: a copy
+    /// written over a file only its owner could read is not left readable by
+    /// everyone. The owner keeps read access, which the check after the
+    /// publication needs.
+    ///
+    /// Best effort: when the permissions cannot be read or set, the staged
+    /// file keeps its own, those of a new file.
+    ///
+    /// - Parameters:
+    ///   - target: The file being replaced.
+    ///   - source: The staged file.
+    private static func carryPermissions(from target: String, to source: String) {
+        var status = stat()
+        guard stat(target, &status) == 0 else { return }
+        _ = chmod(source, (status.st_mode & 0o777) | 0o400)
     }
 
     /// What is at a path, without following a symbolic link.
