@@ -36,11 +36,32 @@ nonisolated enum TranscriptExportError: Error, Equatable, Sendable, LocalizedErr
     /// would add to or replace the meeting's own files.
     case destinationInsideMeeting
 
-    /// The copy could not be written. Nothing was left at the destination.
+    /// The copy could not be written, for a reason the system did not name.
+    /// Nothing was written at the destination, and a file already there is
+    /// unchanged.
     case writeFailed
 
-    /// The copy was written and did not match the transcript, so it was
-    /// removed.
+    /// The destination's volume is full, or the user's quota on it is used
+    /// up. Nothing was written there.
+    case notEnoughSpace
+
+    /// The system refused to let ScribeKit write there. Nothing was written.
+    case permissionDenied
+
+    /// The destination's volume cannot be written to at all.
+    case readOnlyVolume
+
+    /// The file already at the destination is locked, so it was left as it
+    /// is.
+    case destinationLocked
+
+    /// A file appeared at the destination after the user chose it, so it was
+    /// left as it is rather than replaced without being asked.
+    case destinationExists
+
+    /// The copy did not match the transcript when it was read back, so it was
+    /// not kept: a file the user agreed to replace is put back where the
+    /// volume allows it.
     case verificationFailed
 
     /// The copy was written and could not be read back to confirm it, so it
@@ -71,12 +92,55 @@ nonisolated extension TranscriptExportError {
             "That location is inside a ScribeKit meeting folder. Choose a location outside it, so the meeting's "
             + "own files stay as ScribeKit wrote them."
         case .writeFailed:
-            "The copy could not be written to that location, and nothing was left there."
+            "The copy could not be written to that location. Nothing was written there, and any file already "
+            + "there is unchanged."
+        case .notEnoughSpace:
+            "There is not enough free space on that disk for the copy. Nothing was written there, and any file "
+            + "already there is unchanged. Free some space, or choose another location."
+        case .permissionDenied:
+            "ScribeKit is not allowed to write to that location. Nothing was written there, and any file already "
+            + "there is unchanged. Choose another location."
+        case .readOnlyVolume:
+            "That disk is read-only, so nothing could be written to it. Choose a location on another disk."
+        case .destinationLocked:
+            "The file already at that location is locked, so it was left unchanged. Unlock it in its Get Info "
+            + "window in the Finder, or choose another name."
+        case .destinationExists:
+            "A file appeared at that location after you chose it, so ScribeKit left it alone. Export again to "
+            + "choose whether to replace it."
         case .verificationFailed:
-            "The copy did not match the transcript when it was read back, so it was removed. Try again, or "
+            "The copy did not match the transcript when it was read back, so it was not kept. Try again, or "
             + "choose another location."
         case .couldNotConfirm:
             "A copy was written but could not be read back to confirm it matches. Check it before relying on it."
+        }
+    }
+
+    /// Whether choosing a location again could succeed where this failed.
+    ///
+    /// A full disk, a refused or locked location, a file that appeared, or a
+    /// copy that failed its check can all go differently a second time, or
+    /// somewhere else. A meeting still being written, or a transcript that is
+    /// missing or unreadable, cannot be fixed by choosing again.
+    var canTryAgain: Bool {
+        switch self {
+        case .meetingNotFinished, .folderUnavailable, .transcriptMissing, .transcriptUnreadable: false
+        default: true
+        }
+    }
+
+    /// The error a staged write's failure is shown as.
+    ///
+    /// - Parameter failure: How the write failed.
+    init(_ failure: StagedWriteFailure) {
+        switch failure {
+        case .notEnoughSpace: self = .notEnoughSpace
+        case .permissionDenied: self = .permissionDenied
+        case .readOnlyVolume: self = .readOnlyVolume
+        case .destinationLocked: self = .destinationLocked
+        case .destinationExists: self = .destinationExists
+        case .notAFile: self = .invalidDestination
+        case .other: self = .writeFailed
         }
     }
 }
@@ -97,9 +161,10 @@ nonisolated struct TranscriptExportResult: Equatable, Sendable {
 /// The filesystem operations an export needs, and nothing else.
 ///
 /// The read side reaches the transcript and nothing beside it; the write side
-/// reaches only the location the user picked in a save panel. Neither can
-/// address a session record, a sidecar or a recording, so an export has no
-/// path to any of them.
+/// reaches only the location the user picked in a save panel and a staging
+/// folder ScribeKit owns on that location's volume. None can address a
+/// session record, a sidecar or a recording, so an export has no path to any
+/// of them.
 nonisolated protocol TranscriptExportFiling: Sendable {
 
     /// Reads a transcript's bytes, exactly as they are on disk.
@@ -118,34 +183,74 @@ nonisolated protocol TranscriptExportFiling: Sendable {
     /// - Returns: `true` when it is one.
     func isMeetingDirectory(_ url: URL) -> Bool
 
-    /// Writes a copy in one atomic step, so a destination never holds part of
-    /// a transcript.
+    /// Whether anything is at a location, without following a symbolic link.
+    ///
+    /// - Parameter url: The location.
+    /// - Returns: `true` when something is there.
+    func itemExists(at url: URL) -> Bool
+
+    /// Creates a private staging folder on the destination's volume.
+    ///
+    /// - Parameter destination: Where the copy will go.
+    /// - Returns: The folder.
+    /// - Throws: The system error when it cannot be created.
+    func makeStagingDirectory(for destination: URL) throws -> URL
+
+    /// Writes the copy to a new file in the staging folder and flushes it.
     ///
     /// - Parameters:
     ///   - data: The bytes to write.
-    ///   - url: The location the user picked.
+    ///   - url: The staged file.
     /// - Throws: The system error when the copy cannot be written.
-    func writeCopy(_ data: Data, to url: URL) throws
+    func writeStagedCopy(_ data: Data, to url: URL) throws
 
-    /// Reads a written copy back.
+    /// Reads a written copy back, staged or in place.
     ///
     /// - Parameter url: The copy.
     /// - Returns: Its bytes.
     /// - Throws: The system error when it cannot be read.
     func readCopy(at url: URL) throws -> Data
 
-    /// Removes a copy that was written and found not to match.
+    /// Moves the staged copy to the destination in one step.
     ///
-    /// - Parameter url: The copy.
+    /// - Parameters:
+    ///   - staged: The staged copy.
+    ///   - destination: The location the user picked.
+    ///   - replacingExisting: Whether a file at the destination may be
+    ///     replaced.
+    /// - Returns: How the copy reached the destination.
+    /// - Throws: The system error, or a ``StagedWriteFailure``.
+    func publish(_ staged: URL, to destination: URL, replacingExisting: Bool) throws -> StagedPublication
+
+    /// Exchanges two files in one step, to undo a publication that exchanged
+    /// them.
+    ///
+    /// - Parameters:
+    ///   - first: One file.
+    ///   - second: The other.
+    /// - Throws: The system error when they cannot be exchanged.
+    func exchange(_ first: URL, with second: URL) throws
+
+    /// Removes a staging folder, or a copy that was found not to match.
+    ///
+    /// - Parameter url: The item.
     /// - Throws: The system error when it cannot be removed.
-    func removeCopy(at url: URL) throws
+    func removeItem(at url: URL) throws
 }
 
-/// Export file operations as `FileManager` and `Data` provide them.
+/// Export file operations as `FileManager`, `Data` and the staged writer
+/// provide them.
 nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
 
+    private let writer: StagedFileWriter
+
     /// Creates the system-backed operations.
-    init() {}
+    ///
+    /// - Parameter writer: How a copy is staged and put in place. The system
+    ///   by default; tests substitute one whose system calls fail on demand.
+    init(writer: StagedFileWriter = StagedFileWriter()) {
+        self.writer = writer
+    }
 
     func readTranscript(at url: URL) throws -> Data {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
@@ -164,15 +269,31 @@ nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
             || FileManager.default.fileExists(atPath: layout.metadataDirectory.path(percentEncoded: false))
     }
 
-    func writeCopy(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: [.atomic])
+    func itemExists(at url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))) != nil
+    }
+
+    func makeStagingDirectory(for destination: URL) throws -> URL {
+        try writer.makeStagingDirectory(for: destination)
+    }
+
+    func writeStagedCopy(_ data: Data, to url: URL) throws {
+        try writer.writeNewFile(data, at: url)
     }
 
     func readCopy(at url: URL) throws -> Data {
         try Data(contentsOf: url)
     }
 
-    func removeCopy(at url: URL) throws {
+    func publish(_ staged: URL, to destination: URL, replacingExisting: Bool) throws -> StagedPublication {
+        try writer.publish(staged, to: destination, replacingExisting: replacingExisting)
+    }
+
+    func exchange(_ first: URL, with second: URL) throws {
+        try writer.exchange(first, with: second)
+    }
+
+    func removeItem(at url: URL) throws {
         try FileManager.default.removeItem(at: url)
     }
 }
@@ -186,10 +307,20 @@ nonisolated struct FileManagerTranscriptExportFiles: TranscriptExportFiling {
 /// destination inside a meeting folder, or the transcript itself, is refused
 /// before anything is written.
 ///
-/// The write is atomic and the copy is read back and compared with the bytes
-/// that were read, so a destination holds either the whole transcript or —
-/// after a failure — whatever it held before. A copy that does not match is
-/// removed rather than left to be mistaken for the transcript.
+/// The copy is written into a staging folder on the destination's volume,
+/// flushed, read back and compared with the bytes that were read, and only
+/// then renamed into place in one step; it is read back once more where it
+/// landed. So a destination holds either the whole transcript or — after any
+/// failure, at any moment, including the process stopping — whatever it held
+/// before. A copy that does not match is never left to be mistaken for the
+/// transcript, and a file the user agreed to replace is kept until its
+/// replacement is confirmed wherever the volume can exchange two files.
+///
+/// A file at the destination when the export starts is one the save panel
+/// already asked the user about, so it is replaced; one that appears after
+/// that is left alone and reported. A write that fails says why in terms the
+/// user can act on — a full disk, a refused or read-only location, a locked
+/// file — and the staging folder is removed whatever happened.
 ///
 /// The integrity verdict is taken from the same read the copy is made from, so
 /// a transcript that changed after History listed it is described as it is
@@ -233,8 +364,9 @@ actor TranscriptExporter {
     /// - Parameters:
     ///   - session: The meeting, as History listed it.
     ///   - saveFolder: The save folder it was found in, whose security-scoped
-    ///     access is held for exactly the length of the read.
-    ///   - destination: Where the user asked for the copy.
+    ///     access is held for exactly the length of the read and the write.
+    ///   - destination: Where the user asked for the copy, in a save panel
+    ///     that asked before replacing a file already there.
     /// - Returns: The confirmed copy.
     /// - Throws: ``TranscriptExportError`` describing why nothing, or nothing
     ///   trustworthy, was written.
@@ -245,39 +377,104 @@ actor TranscriptExporter {
     ) throws -> TranscriptExportResult {
         guard session.status != .inProgress else { throw TranscriptExportError.meetingNotFinished }
 
-        let data = try withFolderAccess(saveFolder) { () throws -> Data in
+        let (data, replacingExisting) = try withFolderAccess(saveFolder) { () throws -> (Data, Bool) in
             try Self.validate(
                 destination: destination,
                 for: session,
                 saveFolder: saveFolder,
                 isMeetingDirectory: { files.isMeetingDirectory($0) }
             )
-            return try files.readTranscript(at: session.transcriptURL)
+            // What is there now is what the save panel asked about.
+            let replacingExisting = files.itemExists(at: destination)
+            return (try files.readTranscript(at: session.transcriptURL), replacingExisting)
         }
         let integrity = session.integrity(of: TranscriptSeal.sealing(data))
 
+        try withFolderAccess(saveFolder) {
+            try writeConfirmedCopy(data, to: destination, replacingExisting: replacingExisting)
+        }
+
+        ScribeKitLog.history.info("Transcript exported: \(data.count, privacy: .public) bytes")
+        return TranscriptExportResult(destination: destination, byteCount: data.count, integrity: integrity)
+    }
+
+    /// Stages, checks, publishes and confirms one copy.
+    ///
+    /// Every failure before the publication leaves the destination exactly
+    /// as it was; the staging folder is removed on every path.
+    ///
+    /// - Parameters:
+    ///   - data: The transcript's bytes.
+    ///   - destination: Where the user asked for the copy.
+    ///   - replacingExisting: Whether a file at the destination may be
+    ///     replaced.
+    /// - Throws: ``TranscriptExportError``.
+    private func writeConfirmedCopy(_ data: Data, to destination: URL, replacingExisting: Bool) throws {
+        let staging = try writing { try files.makeStagingDirectory(for: destination) }
+        defer { try? files.removeItem(at: staging) }
+        let staged = staging.appending(path: destination.lastPathComponent, directoryHint: .notDirectory)
+
+        try writing { try files.writeStagedCopy(data, to: staged) }
+        let stagedCopy: Data
         do {
-            try withFolderAccess(saveFolder) { try files.writeCopy(data, to: destination) }
+            stagedCopy = try files.readCopy(at: staged)
         } catch {
-            ScribeKitLog.history.error("Transcript export not written")
+            ScribeKitLog.history.error("Transcript export staged but not readable; nothing was published")
             throw TranscriptExportError.writeFailed
+        }
+        guard stagedCopy == data else {
+            ScribeKitLog.history.error("Transcript export staged copy did not match; nothing was published")
+            throw TranscriptExportError.verificationFailed
+        }
+
+        let publication = try writing {
+            try files.publish(staged, to: destination, replacingExisting: replacingExisting)
         }
 
         let copy: Data
         do {
-            copy = try withFolderAccess(saveFolder) { try files.readCopy(at: destination) }
+            copy = try files.readCopy(at: destination)
         } catch {
             ScribeKitLog.history.error("Transcript export written but not confirmed")
             throw TranscriptExportError.couldNotConfirm
         }
         guard copy == data else {
-            try? withFolderAccess(saveFolder) { try files.removeCopy(at: destination) }
-            ScribeKitLog.history.error("Transcript export did not match and was removed")
+            undo(publication, at: destination)
+            ScribeKitLog.history.error("Transcript export did not match where it landed and was not kept")
             throw TranscriptExportError.verificationFailed
         }
+    }
 
-        ScribeKitLog.history.info("Transcript exported: \(data.count, privacy: .public) bytes")
-        return TranscriptExportResult(destination: destination, byteCount: data.count, integrity: integrity)
+    /// Takes back a published copy that did not match.
+    ///
+    /// An exchanged file is exchanged back, which restores the file the user
+    /// had; a created or replaced one is removed. If an exchange cannot be
+    /// undone, the copy is removed so it is not mistaken for the transcript.
+    private func undo(_ publication: StagedPublication, at destination: URL) {
+        switch publication {
+        case let .exchanged(previous):
+            do {
+                try files.exchange(previous, with: destination)
+            } catch {
+                try? files.removeItem(at: destination)
+            }
+        case .created, .replaced:
+            try? files.removeItem(at: destination)
+        }
+    }
+
+    /// Runs one write step, turning the system's error into one the screen
+    /// can explain.
+    private func writing<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let error as TranscriptExportError {
+            throw error
+        } catch {
+            let failure = StagedWriteFailure(error)
+            ScribeKitLog.history.error("Transcript export not written: \(String(describing: failure), privacy: .public)")
+            throw TranscriptExportError(failure)
+        }
     }
 
     /// Refuses a destination that would overwrite the transcript or add to a
