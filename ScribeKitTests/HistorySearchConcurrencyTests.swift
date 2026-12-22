@@ -25,6 +25,10 @@ struct HistorySearchConcurrencyTests {
 
     /// Writes a small synthetic save folder and loads it as History does.
     ///
+    /// Small on purpose: each document is a run of its own at this size, so
+    /// every concurrent path is taken, while the comparison stays light
+    /// enough not to crowd the timing checks other suites run in parallel.
+    ///
     /// - Parameter language: The corpus language.
     /// - Returns: The loaded documents.
     private static func loadCorpus(_ language: HistoryCorpus.Language) async throws -> [TranscriptSearchDocument] {
@@ -33,12 +37,12 @@ struct HistorySearchConcurrencyTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = try HistoryCorpus.write(
-            HistoryCorpus.Options(meetings: 48, spansPerMeeting: 40, language: language, reviewEvery: 5),
+            HistoryCorpus.Options(meetings: 24, spansPerMeeting: 24, language: language, reviewEvery: 5),
             into: folder
         )
         let service = HistoryService(store: FileManagerHistoryStore(), access: FakeSecurityScopedAccess())
         let report = try await service.load(folder)
-        #expect(report.documents.count == 48)
+        #expect(report.documents.count == 24)
         #expect(report.problems.isEmpty)
         return report.documents
     }
