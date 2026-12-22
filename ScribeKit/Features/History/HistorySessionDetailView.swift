@@ -838,10 +838,31 @@ struct HistorySessionDetailView: View {
             }
         }
         .padding(.horizontal, -Spacing.small)
+        .contextMenu {
+            Button("Copy Passage") {
+                Self.copy(HistoryModel.copiedText(of: span, includingTime: false))
+            }
+            Button("Copy Passage with Time") {
+                Self.copy(HistoryModel.copiedText(of: span, includingTime: true))
+            }
+        }
         .id(Self.rowID(span.index))
         .accessibilityElement(children: .combine)
         .accessibilityValue(Self.matchAccessibilityValue(matchCount: matches.count, hasCurrent: current != nil))
+        .accessibilityAction(named: "Copy Passage") {
+            Self.copy(HistoryModel.copiedText(of: span, includingTime: false))
+        }
         .accessibilityFocused($focusedSpan, equals: span.index)
+    }
+
+    /// Puts text on the general pasteboard, replacing what was there.
+    ///
+    /// Only when the user asks, and only the passage they asked for.
+    ///
+    /// - Parameter text: The text to copy.
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// What a preview row adds for assistive technology about find matches in

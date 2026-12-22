@@ -491,6 +491,17 @@ final class HistoryModel {
         await rename(session, to: name)
     }
 
+    /// One passage as text to copy: its words verbatim, optionally after the
+    /// time the transcript states for it.
+    ///
+    /// - Parameters:
+    ///   - span: The passage.
+    ///   - includingTime: Whether to lead with its time.
+    /// - Returns: The text.
+    nonisolated static func copiedText(of span: TranscriptSpan, includingTime: Bool) -> String {
+        includingTime ? "\(span.timestampDescription) — \(span.text)" : span.text
+    }
+
     /// Writes a meeting's name or pin and shows the result everywhere the
     /// meeting is listed.
     ///
