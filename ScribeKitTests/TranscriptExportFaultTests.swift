@@ -374,6 +374,67 @@ struct TranscriptExportFaultTests {
         #expect(recorder.leftovers.isEmpty)
     }
 
+    @Test("A damaged replacement that cannot be exchanged back is removed, and the earlier file moved back")
+    func failedRollBackMovesTheEarlierFileBack() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try Self.earlier.write(to: fixture.destination)
+        let recorder = StagingRecorder()
+        var calls = Self.calls(recording: recorder)
+        let renames = Shared(0)
+        calls.rename = { source, target, flags in
+            switch renames.withLock({ $0 += 1; return $0 }) {
+            case 1:
+                try StagedWriteSystemCalls.system.rename(source, target, flags)
+                let handle = try FileHandle(forWritingTo: URL(filePath: target))
+                try handle.write(contentsOf: Data("XX".utf8))
+                try handle.close()
+            case 2:
+                // The exchange back fails; the exclusive move after it works.
+                throw POSIXError(.EIO)
+            default:
+                try StagedWriteSystemCalls.system.rename(source, target, flags)
+            }
+        }
+
+        await #expect(throws: TranscriptExportError.verificationFailed) {
+            try await Self.exporter(calls).export(fixture.session, from: fixture.saveFolder, to: fixture.destination)
+        }
+        #expect(try Data(contentsOf: fixture.destination) == Self.earlier)
+        #expect(renames.withLock { $0 } == 3)
+        #expect(recorder.leftovers.isEmpty)
+    }
+
+    @Test("An earlier file that can be neither exchanged nor moved back is kept where it was staged, and named")
+    func earlierFileThatCannotBePutBackIsKept() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try Self.earlier.write(to: fixture.destination)
+        let recorder = StagingRecorder()
+        var calls = Self.calls(recording: recorder)
+        let renames = Shared(0)
+        calls.rename = { source, target, flags in
+            guard renames.withLock({ $0 += 1; return $0 }) == 1 else { throw POSIXError(.EIO) }
+            try StagedWriteSystemCalls.system.rename(source, target, flags)
+            let handle = try FileHandle(forWritingTo: URL(filePath: target))
+            try handle.write(contentsOf: Data("XX".utf8))
+            try handle.close()
+        }
+        defer { for folder in recorder.all { try? FileManager.default.removeItem(at: folder) } }
+
+        let error = await #expect(throws: TranscriptExportError.self) {
+            try await Self.exporter(calls).export(fixture.session, from: fixture.saveFolder, to: fixture.destination)
+        }
+        guard case let .earlierFileNotRestored(keptAt) = error else {
+            Issue.record("Expected the earlier file to be reported as kept, got \(String(describing: error))")
+            return
+        }
+        #expect(try Data(contentsOf: keptAt) == Self.earlier)
+        let folder = keptAt.deletingLastPathComponent().pathComponents
+        #expect(recorder.all.contains { $0.pathComponents == folder })
+        #expect(!FileManager.default.fileExists(atPath: fixture.destination.path(percentEncoded: false)))
+    }
+
     @Test("A volume that cannot exchange files still replaces in one step", arguments: [ENOTSUP, EINVAL])
     func replacementWithoutExchange(code: Int32) async throws {
         let fixture = try Fixture()

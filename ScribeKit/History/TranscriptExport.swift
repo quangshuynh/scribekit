@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 /// Why a transcript could not be exported.
 ///
 /// Every case leaves the meeting exactly as it was. None quotes the
-/// transcript, and none names a folder path, so a message can be shown or
-/// logged without carrying anything the user said.
+/// transcript, and only one names a path: ``earlierFileNotRestored(keptAt:)``,
+/// whose message has to say where a file of the user's was kept for them to
+/// find it. Messages are shown on screen and never logged.
 nonisolated enum TranscriptExportError: Error, Equatable, Sendable, LocalizedError {
 
     /// The meeting is still open, so its transcript is still growing and a
@@ -61,13 +62,28 @@ nonisolated enum TranscriptExportError: Error, Equatable, Sendable, LocalizedErr
     case destinationExists
 
     /// The copy did not match the transcript when it was read back, so it was
-    /// not kept: a file the user agreed to replace is put back where the
-    /// volume allows it.
+    /// not kept. The destination holds what it held before: nothing, or the
+    /// file the user agreed to replace, exchanged back into its place.
     case verificationFailed
+
+    /// The copy did not match the transcript when it was read back, so it was
+    /// not kept, on a volume that cannot exchange two files: the file the
+    /// user agreed to replace had already been replaced by it.
+    case replacedCopyNotKept
 
     /// The copy was written and could not be read back to confirm it, so it
     /// was left where the user put it.
     case couldNotConfirm
+
+    /// The copy replaced a file and could not be read back to confirm it, so
+    /// it was taken back and the earlier file exchanged back into its place.
+    case unconfirmedCopyTakenBack
+
+    /// The copy replaced a file and could not be confirmed, and the earlier
+    /// file could not be put back. It was not deleted: it is at this
+    /// location, the temporary folder the copy was staged in, under the
+    /// destination's name.
+    case earlierFileNotRestored(keptAt: URL)
 
     /// Another format was asked for, and the transcript is not laid out the
     /// way ScribeKit writes one, so its passages cannot be told apart from
@@ -120,10 +136,22 @@ nonisolated extension TranscriptExportError {
             "A file appeared at that location after you chose it, so ScribeKit left it alone. Export again to "
             + "choose whether to replace it."
         case .verificationFailed:
-            "The copy did not match the transcript when it was read back, so it was not kept. Try again, or "
-            + "choose another location."
+            "The copy did not match the transcript when it was read back, so it was not kept. Any file that "
+            + "was already there is as it was. Try again, or choose another location."
+        case .replacedCopyNotKept:
+            "The copy did not match the transcript when it was read back, so it was not kept. That disk cannot "
+            + "swap two files in one step, so the file that was there before had already been replaced. Try "
+            + "again, or choose another location."
         case .couldNotConfirm:
             "A copy was written but could not be read back to confirm it matches. Check it before relying on it."
+        case .unconfirmedCopyTakenBack:
+            "A copy was written but could not be read back to confirm it matches, so it was taken back, and the "
+            + "file that was there before is in its place again. Try again, or choose another location."
+        case let .earlierFileNotRestored(keptAt):
+            "The copy could not be confirmed, and the file that was there before could not be put back in its "
+            + "place. ScribeKit has not deleted it: it is in a temporary folder, at "
+            + "\(DisplayPath.abbreviated(keptAt)). Move it somewhere safe, then check the file where you saved "
+            + "the copy before relying on it."
         case .transcriptNotConvertible:
             "This transcript is not laid out the way ScribeKit writes one, so it cannot be converted to another "
             + "format. Nothing was written. An exact copy can still be exported."
@@ -774,7 +802,11 @@ actor TranscriptExporter {
     /// Stages, checks, publishes and confirms one copy.
     ///
     /// Every failure before the publication leaves the destination exactly
-    /// as it was; the staging folder is removed on every path.
+    /// as it was. After it, a copy that cannot be confirmed where it landed
+    /// is dealt with by how it got there; see
+    /// ``takeBackUnconfirmed(_:wasRead:at:)``. The staging folder is removed
+    /// on every path but one: when it still holds the file the user had, so
+    /// that nothing of theirs is deleted with it.
     ///
     /// - Parameters:
     ///   - data: The transcript's bytes.
@@ -784,7 +816,8 @@ actor TranscriptExporter {
     /// - Throws: ``TranscriptExportError``.
     private func writeConfirmedCopy(_ data: Data, to destination: URL, replacingExisting: Bool) throws {
         let staging = try writing { try files.makeStagingDirectory(for: destination) }
-        defer { try? files.removeItem(at: staging) }
+        var keepsStaging = false
+        defer { if !keepsStaging { try? files.removeItem(at: staging) } }
         let staged = staging.appending(path: destination.lastPathComponent, directoryHint: .notDirectory)
 
         try writing { try files.writeStagedCopy(data, to: staged) }
@@ -804,35 +837,65 @@ actor TranscriptExporter {
             try files.publish(staged, to: destination, replacingExisting: replacingExisting)
         }
 
-        let copy: Data
+        let landed = try? files.readCopy(at: destination)
+        guard landed != data else { return }
         do {
-            copy = try files.readCopy(at: destination)
-        } catch {
-            ScribeKitLog.history.error("Transcript export written but not confirmed")
-            throw TranscriptExportError.couldNotConfirm
-        }
-        guard copy == data else {
-            undo(publication, at: destination)
-            ScribeKitLog.history.error("Transcript export did not match where it landed and was not kept")
-            throw TranscriptExportError.verificationFailed
+            try takeBackUnconfirmed(publication, wasRead: landed != nil, at: destination)
+        } catch TranscriptExportError.earlierFileNotRestored(let keptAt) {
+            keepsStaging = true
+            throw TranscriptExportError.earlierFileNotRestored(keptAt: keptAt)
         }
     }
 
-    /// Takes back a published copy that did not match.
+    /// Deals with a published copy that could not be confirmed where it
+    /// landed, and says what became of it.
     ///
-    /// An exchanged file is exchanged back, which restores the file the user
-    /// had; a created or replaced one is removed. If an exchange cannot be
-    /// undone, the copy is removed so it is not mistaken for the transcript.
-    private func undo(_ publication: StagedPublication, at destination: URL) {
+    /// - An exchanged file is exchanged back, which puts the file the user
+    ///   had back in its place and moves the copy into the staging folder, to
+    ///   be removed with it. When the exchange fails and the copy is known to
+    ///   be wrong, the copy is removed and the earlier file moved back into
+    ///   the empty place instead. When neither works, the earlier file is
+    ///   left where the copy was staged, never deleted.
+    /// - A created or replaced copy that does not match is removed, so that
+    ///   it is not mistaken for the transcript. One that could not be read at
+    ///   all is left where the user put it and reported as unconfirmed.
+    ///
+    /// - Parameters:
+    ///   - publication: How the copy reached the destination.
+    ///   - wasRead: Whether the copy could be read back at all: `true` when
+    ///     it was read and differed, `false` when reading it failed.
+    ///   - destination: Where the copy landed.
+    /// - Throws: Always: the ``TranscriptExportError`` that says what the
+    ///   destination now holds.
+    private func takeBackUnconfirmed(_ publication: StagedPublication, wasRead: Bool, at destination: URL) throws {
         switch publication {
         case let .exchanged(previous):
-            do {
-                try files.exchange(previous, with: destination)
-            } catch {
-                try? files.removeItem(at: destination)
+            if (try? files.exchange(previous, with: destination)) != nil {
+                guard wasRead else {
+                    ScribeKitLog.history.error("Transcript export not confirmed; the replaced file was put back")
+                    throw TranscriptExportError.unconfirmedCopyTakenBack
+                }
+                ScribeKitLog.history.error("Transcript export did not match where it landed; the replaced file was put back")
+                throw TranscriptExportError.verificationFailed
             }
+            if wasRead {
+                try? files.removeItem(at: destination)
+                if (try? files.publish(previous, to: destination, replacingExisting: false)) != nil {
+                    ScribeKitLog.history.error("Transcript export did not match where it landed; the replaced file was moved back")
+                    throw TranscriptExportError.verificationFailed
+                }
+            }
+            ScribeKitLog.history.error("Transcript export not confirmed and the replaced file could not be put back; it was kept")
+            throw TranscriptExportError.earlierFileNotRestored(keptAt: previous)
         case .created, .replaced:
+            guard wasRead else {
+                ScribeKitLog.history.error("Transcript export written but not confirmed")
+                throw TranscriptExportError.couldNotConfirm
+            }
             try? files.removeItem(at: destination)
+            ScribeKitLog.history.error("Transcript export did not match where it landed and was not kept")
+            if case .replaced = publication { throw TranscriptExportError.replacedCopyNotKept }
+            throw TranscriptExportError.verificationFailed
         }
     }
 

@@ -33,6 +33,8 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
         var readBackFails = false
         var appearing: Data?
         var exchangeFails = false
+        var exchangesUnsupported = false
+        var laterPublicationsFail = false
         var publications: [StagedPublication] = []
         var timings: [String: PassageTimingEvidence] = [:]
         var timingReads: [String] = []
@@ -70,10 +72,19 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
         }
     }
     func corruptStagedCopies() { state.withLock { $0.corruptsStaged = true } }
+    /// Damages the next copy published, and only that one, as a fault on
+    /// the way to the disk would.
     func corruptPublishedCopies() { state.withLock { $0.corruptsPublished = true } }
     func failStagedReadBack() { state.withLock { $0.stagedReadBackFails = true } }
     func failReadBack() { state.withLock { $0.readBackFails = true } }
     func failExchanges() { state.withLock { $0.exchangeFails = true } }
+
+    /// Publishes a replacement the way a volume that cannot exchange two
+    /// files does: the earlier file is gone once the copy lands.
+    func makeExchangesUnsupported() { state.withLock { $0.exchangesUnsupported = true } }
+
+    /// Lets the first publication through and fails every one after it.
+    func failLaterPublications() { state.withLock { $0.laterPublicationsFail = true } }
 
     /// Makes a file appear at the destination after the export has started
     /// and before the copy is published.
@@ -161,16 +172,22 @@ private nonisolated final class FakeExportFiles: TranscriptExportFiling, @unchec
                 state.appearing = nil
             }
             if let error = state.publishError { throw error }
+            if state.laterPublicationsFail, !state.publications.isEmpty { throw POSIXError(.EIO) }
             guard let copy = state.files.removeValue(forKey: source) else { throw CocoaError(.fileNoSuchFile) }
             let landed = state.corruptsPublished ? copy.dropLast() : copy
+            state.corruptsPublished = false
             let publication: StagedPublication
             if let previous = state.files[target] {
                 guard replacingExisting else {
                     state.files[source] = copy
                     throw StagedWriteFailure.destinationExists
                 }
-                state.files[source] = previous
-                publication = .exchanged(previous: staged)
+                if state.exchangesUnsupported {
+                    publication = .replaced
+                } else {
+                    state.files[source] = previous
+                    publication = .exchanged(previous: staged)
+                }
             } else {
                 publication = .created
             }
@@ -216,6 +233,9 @@ struct TranscriptExportTests {
     private let saveFolder = URL(filePath: "/Users/example/Meetings", directoryHint: .isDirectory)
     private let target = URL(filePath: "/Users/example/Desktop/copy.md")
     private let bytes = Data(TranscriptIntegrityTests.unicodeMarkdown.utf8)
+
+    /// Where the fake stages the first copy written to ``target``.
+    private let stagedCopy = URL(filePath: "/staging/1/copy.md")
 
     private func session(
         _ name: String = "2026-08-29-closures-walkthrough",
@@ -322,19 +342,115 @@ struct TranscriptExportTests {
         #expect(files.stagedLeftovers.isEmpty)
     }
 
-    @Test("A replacement that cannot be exchanged back is removed rather than left to be mistaken for the transcript")
-    func unrestorableReplacementIsRemoved() async throws {
+    @Test("A mismatched replacement that cannot be exchanged back is removed, and the earlier file moved back")
+    func unexchangeableReplacementMovesTheEarlierFileBack() async throws {
         let files = FakeExportFiles()
         let unsealed = session()
+        let earlier = Data("the user's earlier copy".utf8)
         files.addTranscript(bytes, at: unsealed.transcriptURL)
-        files.addFile(Data("earlier".utf8), at: target)
+        files.addFile(earlier, at: target)
         files.corruptPublishedCopies()
         files.failExchanges()
 
         await #expect(throws: TranscriptExportError.verificationFailed) {
             try await exporter(files).export(unsealed, from: saveFolder, to: target)
         }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.publications == [.exchanged(previous: stagedCopy), .created])
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("An earlier file that can be neither exchanged nor moved back is kept, never deleted, and its place named")
+    func earlierFileThatCannotBePutBackIsKept() async throws {
+        let files = FakeExportFiles()
+        let unsealed = session()
+        let earlier = Data("the user's earlier copy".utf8)
+        files.addTranscript(bytes, at: unsealed.transcriptURL)
+        files.addFile(earlier, at: target)
+        files.corruptPublishedCopies()
+        files.failExchanges()
+        files.failLaterPublications()
+
+        await #expect(throws: TranscriptExportError.earlierFileNotRestored(keptAt: stagedCopy)) {
+            try await exporter(files).export(unsealed, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: stagedCopy) == earlier)
         #expect(files.copy(at: target) == nil)
+        #expect(!files.removals.contains("/staging/1/"))
+    }
+
+    @Test("A replacement that cannot be read back is taken back, and the earlier file exchanged back into its place")
+    func unconfirmedReplacementIsTakenBack() async throws {
+        let files = FakeExportFiles()
+        let unsealed = session()
+        let earlier = Data("the user's earlier copy".utf8)
+        files.addTranscript(bytes, at: unsealed.transcriptURL)
+        files.addFile(earlier, at: target)
+        files.failReadBack()
+
+        await #expect(throws: TranscriptExportError.unconfirmedCopyTakenBack) {
+            try await exporter(files).export(unsealed, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == earlier)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("An unconfirmed replacement that cannot be exchanged back leaves both files, and names where the earlier is")
+    func unconfirmedReplacementThatCannotBeTakenBackKeepsBoth() async throws {
+        let files = FakeExportFiles()
+        let unsealed = session()
+        let earlier = Data("the user's earlier copy".utf8)
+        files.addTranscript(bytes, at: unsealed.transcriptURL)
+        files.addFile(earlier, at: target)
+        files.failReadBack()
+        files.failExchanges()
+
+        await #expect(throws: TranscriptExportError.earlierFileNotRestored(keptAt: stagedCopy)) {
+            try await exporter(files).export(unsealed, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == bytes)
+        #expect(files.copy(at: stagedCopy) == earlier)
+        #expect(!files.removals.contains("/staging/1/"))
+    }
+
+    @Test("Where files cannot be exchanged, a replacement that does not match is removed, and the message says so")
+    func mismatchedReplacementWithoutExchangeIsRemoved() async throws {
+        let files = FakeExportFiles()
+        let unsealed = session()
+        files.addTranscript(bytes, at: unsealed.transcriptURL)
+        files.addFile(Data("the user's earlier copy".utf8), at: target)
+        files.makeExchangesUnsupported()
+        files.corruptPublishedCopies()
+
+        await #expect(throws: TranscriptExportError.replacedCopyNotKept) {
+            try await exporter(files).export(unsealed, from: saveFolder, to: target)
+        }
+        #expect(files.publications == [.replaced])
+        #expect(files.copy(at: target) == nil)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("Where files cannot be exchanged, a replacement that cannot be read back is left and reported as unconfirmed")
+    func unconfirmedReplacementWithoutExchangeIsLeft() async throws {
+        let files = FakeExportFiles()
+        let unsealed = session()
+        files.addTranscript(bytes, at: unsealed.transcriptURL)
+        files.addFile(Data("the user's earlier copy".utf8), at: target)
+        files.makeExchangesUnsupported()
+        files.failReadBack()
+
+        await #expect(throws: TranscriptExportError.couldNotConfirm) {
+            try await exporter(files).export(unsealed, from: saveFolder, to: target)
+        }
+        #expect(files.copy(at: target) == bytes)
+        #expect(files.stagedLeftovers.isEmpty)
+    }
+
+    @Test("The message for an earlier file that could not be put back says where it is")
+    func keptEarlierFileIsNamed() {
+        let kept = URL(filePath: "/private/var/folders/ab/T/TemporaryItems/NSIRD_ScribeKit/copy.md")
+        let message = TranscriptExportError.earlierFileNotRestored(keptAt: kept).errorDescription ?? ""
+        #expect(message.contains(kept.path(percentEncoded: false)))
     }
 
     @Test("A copy that cannot be read back where it landed is reported as unconfirmed and left where the user put it")
@@ -442,6 +558,9 @@ struct TranscriptExportTests {
         #expect(TranscriptExportError.destinationLocked.canTryAgain)
         #expect(TranscriptExportError.destinationExists.canTryAgain)
         #expect(TranscriptExportError.verificationFailed.canTryAgain)
+        #expect(TranscriptExportError.replacedCopyNotKept.canTryAgain)
+        #expect(TranscriptExportError.unconfirmedCopyTakenBack.canTryAgain)
+        #expect(TranscriptExportError.earlierFileNotRestored(keptAt: URL(filePath: "/tmp/copy.md")).canTryAgain)
         #expect(TranscriptExportError.destinationInsideMeeting.canTryAgain)
         #expect(!TranscriptExportError.meetingNotFinished.canTryAgain)
         #expect(!TranscriptExportError.transcriptMissing.canTryAgain)
@@ -449,12 +568,13 @@ struct TranscriptExportTests {
         #expect(!TranscriptExportError.folderUnavailable.canTryAgain)
     }
 
-    @Test("Every message says what happened without naming a path")
+    @Test("Every message but the one locating a kept file says what happened without naming a path")
     func messagesNameNoPath() {
         let all: [TranscriptExportError] = [
             .meetingNotFinished, .folderUnavailable, .transcriptMissing, .transcriptUnreadable, .invalidDestination,
             .destinationIsTranscript, .destinationInsideMeeting, .writeFailed, .notEnoughSpace, .permissionDenied,
-            .readOnlyVolume, .destinationLocked, .destinationExists, .verificationFailed, .couldNotConfirm
+            .readOnlyVolume, .destinationLocked, .destinationExists, .verificationFailed, .replacedCopyNotKept,
+            .couldNotConfirm, .unconfirmedCopyTakenBack
         ]
         for error in all {
             let message = error.errorDescription ?? ""
