@@ -68,6 +68,8 @@ all.
 - New to the app: [Requirements](getting-started/requirements.md) →
   [Build & Run](getting-started/build-and-run.md) →
   [First Meeting](getting-started/first-meeting.md)
+- Stuck building, testing or granting a permission:
+  [Troubleshooting](development/troubleshooting.md)
 - Curious how it holds together: [Architecture](internals/architecture.md)
 - Worried about your data: [Local-first Model](privacy/local-first.md)
 - Measured evidence for the efficiency claims:

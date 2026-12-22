@@ -7,7 +7,7 @@ helping them. Neither contains a word of what was said.
 
 ## Exporting a report
 
-**Help ▸ Export Diagnostics…**, or the *Export Diagnostics…* button that
+**Help › Export Diagnostics…**, or the *Export Diagnostics…* button that
 appears beside a failed or interrupted meeting's explanation.
 
 A system save panel opens, states what a report contains and what it does not,

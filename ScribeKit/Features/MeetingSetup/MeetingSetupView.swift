@@ -759,9 +759,10 @@ struct MeetingSetupView: View {
 
     /// The recognition language, chosen explicitly and fixed for a run.
     ///
-    /// Only locales whose on-device model is installed can be selected;
-    /// supported but uninstalled ones are listed and disabled, so the reason a
-    /// language is unavailable is visible rather than implied by its absence.
+    /// Every supported locale is listed. One whose on-device model is not
+    /// installed is marked *(not installed)* and can still be chosen, which
+    /// shows why it cannot be used and leaves Start blocked until the model
+    /// is installed, so the reason is visible rather than implied by absence.
     @ViewBuilder
     private var localePicker: some View {
         if runtime.availableLocales.isEmpty {

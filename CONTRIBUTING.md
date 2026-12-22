@@ -2,8 +2,10 @@
 
 ## Setup
 
-Requires macOS 26 or later with Xcode 26. Open `ScribeKit.xcodeproj` — there
-are no package dependencies to resolve.
+Requires macOS 26.5 or later on Apple Silicon, with Xcode (verified with 26.6
+and 27.2; see
+[Requirements](https://quangshuynh.github.io/scribekit/getting-started/requirements/)).
+Open `ScribeKit.xcodeproj` — there are no package dependencies to resolve.
 
 ## Build and test
 
@@ -12,7 +14,13 @@ xcodebuild -project ScribeKit.xcodeproj -scheme ScribeKit -destination 'platform
 xcodebuild -project ScribeKit.xcodeproj -scheme ScribeKit -destination 'platform=macOS' test
 ```
 
-Run both before opening a pull request. CI runs the same commands.
+Run both before opening a pull request. CI builds and runs the same unit
+tests, ad-hoc signed, as `build-for-testing` followed by
+`test-without-building`; the
+[Building](https://quangshuynh.github.io/scribekit/development/building/#continuous-integration)
+page has the exact commands, and
+[Troubleshooting](https://quangshuynh.github.io/scribekit/development/troubleshooting/)
+covers signing and the other common problems.
 
 ## Code and documentation
 
