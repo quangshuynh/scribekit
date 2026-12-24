@@ -6,8 +6,7 @@ Current working state of the repository. Keep this short and current; see
 ## Current milestone
 
 Interval 34 — reliability, transcript management and History performance
-(issues 41, 42 and 43), on `interval/34-reliability-history-performance`,
-in pull request 44, unmerged. Exports are staged, checked and published in one step, and a failed
+(issues 41, 42 and 43), merged to `main` in pull request 44. Exports are staged, checked and published in one step, and a failed
 one can be tried again. History reads the folder and searches off the main
 actor, abandoning a query the next keystroke replaces. Meetings can be
 renamed, pinned and sorted, and a passage copied. A transcript can be exported
