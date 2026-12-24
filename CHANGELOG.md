@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Searching text with accents
+
+- **Searching text with accents is about as fast as searching English.** A
+  French transcript, or a word with an accent in any transcript, is matched on
+  a key built for each character when History loads, instead of one character
+  at a time. Over 2,000 synthetic one-hour meetings no search took more than
+  about a tenth of a second, where a French search had taken two to four
+  seconds, and English searches are faster too. Matching, ranking and order are
+  unchanged, checked against the earlier search over both corpora and random
+  Unicode text.
+- Building the index for French text takes longer, so 2,000 French meetings
+  took about a tenth of a second more to load.
+- A passage with a character that has no key — such as `ß`, a ligature or an
+  emoji sequence — is still compared character by character. See
+  `docs/PERFORMANCE.md`.
+
 ### Export formats and reliable exports
 
 - **Export in another format.** The export save panel has a **Format** menu:
@@ -75,8 +91,7 @@ All notable changes to this project are documented in this file.
 - Measured before and after over synthetic folders of 200, 1,000 and 2,000
   one-hour meetings. At 2,000, the folder is read in a third to two fifths
   of the time. While a word was typed, the window was held for at most 15 ms, where
-  it had been held for up to 0.6 s in English and 9.8 s in French. Searching
-  text with accents is still the slowest search, at up to 4.6 seconds. See
+  it had been held for up to 0.6 s in English and 9.8 s in French. See
   `docs/PERFORMANCE.md`; `Tools/HistoryBenchmark` repeats the run.
 
 ### History export and transcript integrity

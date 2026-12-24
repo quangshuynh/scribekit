@@ -193,11 +193,14 @@ See [Microphone Transcription](../using/microphone-transcription.md).
   grows with the folder. Loading 2,000 synthetic one-hour meetings grew the
   footprint by up to about 230 MB in an optimised build; see
   [Performance](../PERFORMANCE.md#interval-34-history-at-200-1000-and-2000-meetings).
-- **Search is linear, and slowest for text with accents.** A passage or a query
-  with a character outside ASCII, such as a French transcript, is compared
-  character by character. Over 2,000 one-hour meetings that took up to 4.6
-  seconds. The search runs beside the window, which stays responsive, and the
-  list shows its progress, but the time still grows with the folder.
+- **Search is linear.** Every search reads every passage, so its time grows
+  with the folder. Over 2,000 synthetic one-hour meetings, no search as History
+  runs it took more than about a tenth of a second, in English or in French;
+  see [Performance](../PERFORMANCE.md#interval-35-search-through-text-outside-ascii).
+  A passage or a query with a character search has no key for — `ß`, common in
+  German, a ligature such as `ﬁ`, `İ`, an emoji sequence or a flag — is still
+  compared character by character, which is many times slower. The search runs
+  beside the window, which stays responsive, and the list shows its progress.
 - **Filtering is by capture mode only.** There is no date filter. A transcript
   with no session record has no known mode and is listed only under All.
 - **Transcript find covers speech only.** Transcription gaps, pauses and
