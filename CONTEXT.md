@@ -5,6 +5,15 @@ Current working state of the repository. Keep this short and current; see
 
 ## Current milestone
 
+Interval 35 — search through text outside ASCII, open as pull request 45 and
+not yet merged. History matches French
+text, and any word with an accent, on a key it builds for each character when
+it loads, instead of one character at a time, with exactly Interval 34's
+matches, offsets, ranking and order. At 2,000 meetings a French search took
+32–86 ms as the screen runs it, against 2.0–3.7 s, and a French load took about
+a tenth of a second longer, for the keys. See **Search index lifetime** and
+**History performance** below, and **Interval 35** under Validation status.
+
 Interval 34 — reliability, transcript management and History performance
 (issues 41, 42 and 43), merged to `main` in pull request 44. Exports are staged, checked and published in one step, and a failed
 one can be tried again. History reads the folder and searches off the main
@@ -1623,8 +1632,11 @@ minute heading.
 
 `TranscriptSearchIndex` is built when History loads, replaced by the next load,
 and never written to disk. It holds nothing that is not already in the
-documents: the lower-cased ASCII bytes of each span, for the spans that are pure
-ASCII.
+documents: each span's folded form. A pure-ASCII span keeps its lower-cased
+ASCII bytes. Since Interval 35 a span outside ASCII keeps the key of each of its
+characters, from `TranscriptSearchFolding`: the one scalar the character's case
+folding composes to, as UTF-8, so one scalar stands for one character and a
+match's character offset is the number of scalars before it.
 
 It exists because the naive version was measured and was too slow.
 `String.range(of:options:.caseInsensitive)` costs roughly 140 ms per megabyte of
@@ -1633,11 +1645,29 @@ meetings and 1.1 s over 200 — with everything already in memory, so it was the
 comparison and not the disk. Matching folded bytes is about fifteen times
 faster.
 
-Spans holding anything outside ASCII keep no folded form and are matched through
-`String.range(of:options:)` instead: ASCII folding would be the wrong answer for
-them, and a byte offset would not be a character offset. A query that is itself
-outside ASCII takes that path for every span, so one query is never answered by
-two matchers that could disagree.
+Case-insensitive `String.range(of:options:)` matches two characters when their
+case foldings are canonically equivalent, so where each folding is one scalar,
+equal keys are exactly a match. A character gets a key only where that is
+provably the same answer: its folding is one character, Foundation's folding
+agrees with the standard library's case data, it and its folding each compose to
+one scalar by Swift's own canonical equivalence, and it does not begin with a
+combining mark. A span with any character that has none — `ß`, a ligature, `İ`,
+Cherokee, a mark that composes with nothing, an emoji sequence or a flag, a CRLF
+— keeps no folded form and is matched through `String.range(of:options:)`, as is
+a query with such a character, in every span. A pure-ASCII query in a pure-ASCII
+span keeps the ASCII path, which folds tab, CR and LF to space; a query whose
+keys need more than ASCII has no match in a pure-ASCII span.
+
+So one query can be answered by the keys in one span and by
+`String.range(of:options:)` in another. `TranscriptSearchEquivalenceTests` holds
+every path to a frozen copy of Interval 34's search: results, counts, excerpts
+and order over the English and French corpora, 12,000 random texts and queries
+built from the characters that make this hard, and every scalar whose case or
+composition can change, in both directions. Two Foundation behaviours are kept
+out rather than relied on: `folding(options: .caseInsensitive)` disagrees with
+the folding `String.range` uses for U+1C80–U+1C88 and folds Cherokee the other
+way, and `precomposedStringWithCanonicalMapping` composes U+10435 followed by
+U+0300 into the unrelated U+0450.
 
 Nothing here is a second persistence system. Drop the index and the folder is
 still the whole truth; rebuild it and you get the same answers.
@@ -1916,9 +1946,10 @@ Three changes, with matching, ranking and privacy unchanged:
   folders it has not reached; a name or pin written while it read is applied to
   its listing once it is in.
 - A pure-ASCII query in a pure-ASCII span is found with `memchr` and `memcmp`,
-  byte for byte what the loop it replaced found, which a fuzz test checks. On
-  one thread it measured no faster than that loop; it is kept as no slower, and
-  could be removed.
+  byte for byte what the loop it replaced found, which a fuzz test checks.
+  Interval 34 measured it no faster than that loop. Measured again in Interval
+  35, with keys found the same way, searches as the screen runs them took
+  10–36% less time with it than with the loop, so it stays.
 - Search runs off the main actor over several documents at once, each keystroke
   cancels the search before it, and only the latest query's results are
   applied. The list keeps the earlier results, says which query they answer,
@@ -1934,12 +1965,31 @@ one search instead of one per keystroke. Memory did not grow beyond what varies
 between runs. On one thread every search and the index build are unchanged: the
 gain is concurrency, the main actor and cancellation.
 
-Still linear: a span or a query with a character outside ASCII is compared
-through `String.range(of:options:)`, so French text and accented queries are
-the slowest searches, 3.7–4.6 s over 2,000 French meetings; they no longer hold
-the main actor while they run. For French the concurrent index build is slower
-than the one-thread build (89–91 ms against 49–54 ms at 2,000), though it is off
-the main actor.
+Interval 35 matches a span or a query outside ASCII on keys built with the
+index (see **Search index lifetime**), so French text and words with accents
+are no longer the slow path. Measured the same way at 2,000 meetings, as the
+screen runs them: French searches without a capture filter took 32–86 ms
+against 2.0–3.7 s, English ones without an accent 30–70 ms against 84–126 ms,
+and a word with an accent 83–86 ms in French and 40 ms in English, against
+3.6–3.7 s and 1.7 s. Typing settles within 50 ms of the last keystroke in
+either language. Every search listed as many meetings as before, and the
+equivalence tests hold the matches themselves.
+
+The cost is building the index for French text. At 2,000 French meetings the
+build took 274–275 ms on one thread against 49 ms, and 246–249 ms as the screen
+builds it against 88–89 ms, so a load took 0.80–0.81 s against 0.70 s. For
+French the concurrent build barely beats one thread, as in Interval 34; a
+scratch program building the same keys divided across six tasks, and why the
+application's build does not was not found. The index holds keys about the size
+of the French text, some 82 MB at 2,000 French meetings; the benchmark's
+footprint figure, 49 MB before and 66–67 MB after, understates it.
+
+Still linear, and still slow where it applies: a span or a query with a
+character that has no key — `ß`, a ligature, `İ`, an emoji sequence, a flag, a
+CRLF and the rest **Search index lifetime** lists — is compared through
+`String.range(of:options:)`, in every span for such a query. German text, where
+`ß` is common, takes that path for many spans; neither benchmark corpus
+measures it.
 
 ## History UX
 
@@ -2267,6 +2317,37 @@ atomically, and reports a failure rather than presenting a partial file as a
 success. Nothing is uploaded and no entitlement was added.
 
 ## Validation status
+
+### Interval 35
+
+On the M1 MacBook Air (MacBookAir10,1, 16 GB), macOS 27.2.1, Xcode 27.2, the
+whole unit suite passes locally — 1,180 tests in 120 suites, with the
+History benchmark and the three soak tests skipped because they run only when
+asked for — and `mkdocs build --strict` passes. Main had 1,163 tests before the
+interval.
+
+`TranscriptSearchEquivalenceTests` holds the new matching to a frozen copy of
+Interval 34's search: every result, count, excerpt and occurrence, in order,
+over the English and French corpora; 12,000 random texts and queries built from
+combining marks, case mappings that change length, emoji and CJK; and every
+scalar whose case or composition can change. `TranscriptSearchFoldingTests`
+checks the keys themselves, including 20,000 random texts whose keys, read in
+place, must equal their characters' keys taken one at a time.
+
+The History benchmark ran twice at `bb72046`, Interval 34's final code, and
+twice at `dda19b9`, alternately, on AC power with Low Power Mode off, each run
+starting once the machine had been quiet for three minutes. A third run of the
+earlier code is not used: another project's build and other work overlapped its
+French phase at 2,000 meetings. Spotlight indexed each corpus the benchmark
+wrote, using two to three and a half cores for up to a minute, which covered
+most of each short run of the new code. Runs from 22 December, one of them on
+battery in Low Power Mode, are not used. The `memchr` matcher ran twice against
+the plain loop, alternately, at 2,000 meetings. See **History performance** and
+`docs/PERFORMANCE.md`.
+
+Not exercised by hand: searching in the running application. The benchmark
+drives History's model directly, and the search's results are held by the tests
+above.
 
 ### Interval 34
 
@@ -4187,6 +4268,38 @@ distribution story is *build it from source*, and the README, the documentation
 and the release notes have to say that plainly rather than implying a download
 that does not exist. Either way ScribeKit is not released, and nothing here is
 a tag.
+
+## Interval 35's closing note
+
+**Done, with evidence.**
+
+- **Search through text outside ASCII.** French text and words with accents are
+  matched on keys built with the index, with exactly Interval 34's results,
+  held there by equivalence tests over both corpora, random Unicode text and
+  every scalar whose case or composition can change.
+- **Speed.** At 2,000 meetings French searches as the screen runs them took
+  32–86 ms, against 2.0–3.7 s, well within the half second asked for; English
+  searches are faster too.
+- **`memchr`.** Measured again, it now saves 10–36% of a search's time, and
+  stays.
+
+**Open, in the order it should be done.**
+
+1. **French index building.** It takes 246–249 ms at 2,000 meetings as the
+   screen builds it, against 88–89 ms, and for French the concurrent build
+   barely beats one thread. A scratch program divided the same work across six
+   tasks; find out why the application's build does not.
+2. **Characters with no key.** `ß`, ligatures, `İ`, emoji sequences and the
+   rest are still compared one character at a time, and German text has `ß` in
+   many spans. Matching them on bytes needs keys that can stand for more than
+   one character, with a map back to character offsets, and equivalence tests
+   of their own.
+3. **Benchmark load.** Spotlight indexes each corpus the benchmark writes. A
+   folder whose name ends in `.noindex` would keep it out, so that short runs
+   are measured on a quiet machine.
+4. **Memory.** The keys add about as many bytes as the French text itself,
+   some 82 MB at 2,000 French meetings. The footprint figure cannot show that;
+   a measurement of the index itself would.
 
 ## Interval 34's closing note
 

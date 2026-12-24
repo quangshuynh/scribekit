@@ -29,8 +29,8 @@ written as JSON to `history-benchmark-<label>.json` in the application's
 sandbox container (`~/Library/Containers/quang.ScribeKit/Data/tmp/`), or to the
 folder named by `SCRIBEKIT_HISTORY_BENCHMARK_OUTPUT`.
 
-Interval 34's before-and-after figures, and the conditions they were taken
-under, are in [`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md).
+Interval 34's and Interval 35's before-and-after figures, and the conditions
+they were taken under, are in [`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md).
 
 ## What it builds
 
@@ -44,11 +44,16 @@ generator, so the same options always write the same bytes.
 
 The English corpus is almost entirely ASCII, with an accented name in about
 one span in twenty-five. The French corpus puts accented characters in most
-spans, which is what sends matching down the Unicode-aware path. One meeting
-in each holds a rare phrase, so a search for it has exactly one right answer.
+spans, which is what sends matching down the path for text outside ASCII. One
+meeting in each holds a rare phrase, so a search for it has exactly one right
+answer.
 
 Every meeting is synthetic. The folder is written to, and removed from, the
-sandbox container's temporary directory.
+sandbox container's temporary directory. Spotlight indexes it as it is
+written, which loads the machine for up to a minute after each write; a short
+run is measured beside that work, so record the background load with the
+figures, as [`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md) does for
+Interval 35.
 
 ## What it measures
 

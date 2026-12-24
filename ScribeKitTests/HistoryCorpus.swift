@@ -31,7 +31,8 @@ nonisolated struct HistoryCorpus {
         case english
 
         /// French words, so most spans hold accented characters and are
-        /// matched through Unicode-aware comparison rather than folded bytes.
+        /// matched on the keys of their characters rather than on folded
+        /// ASCII bytes.
         case french
     }
 

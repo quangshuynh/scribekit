@@ -745,6 +745,221 @@ difference.
 - **Two runs of each revision, on one machine.** That is enough to separate
   the changes above from noise. It is not enough to publish a coefficient.
 
+## Interval 35: search through text outside ASCII
+
+Interval 34 left one slow path in search. A span or a query with a character
+outside ASCII was compared through `String.range(of:options:)`, one character
+at a time, so searching French text, or for any word with an accent, took
+seconds over 2,000 meetings even as the screen ran it. This interval gives each
+character of such text a key when the index is built, the one scalar its case
+folding composes to, so that text is matched on bytes too, with exactly the
+matches, offsets, lengths, ranking and order it had.
+`TranscriptSearchEquivalenceTests` holds every path to a frozen copy of
+Interval 34's search, and **Search index lifetime** in `CONTEXT.md` says which
+characters get a key. These figures compare the screen before and after, with
+Interval 34's benchmark and corpus, and measure Interval 34's `memchr` and
+`memcmp` matcher again.
+
+| | |
+|---|---|
+| Machine | MacBookAir10,1 (Apple M1), 8 cores, 16 GB |
+| System | macOS 27.2.1 |
+| Toolchain | Xcode 27.2 |
+| Build | Release with `ENABLE_TESTABILITY=YES`, through `Tools/HistoryBenchmark/run-benchmark.sh` |
+| Power | AC power, with Low Power Mode off, in every run |
+| Before | `bb72046`, Interval 34's final code, merged to `main` as `c272a61` |
+| After | `dda19b9`, this interval's search code |
+
+Each revision ran twice on 24 December: after at 10:48 and 11:17, before at
+10:54 and 12:20, around the `memchr` runs below. Another run of the earlier
+code, at 11:23, is not used: other work began during its last phase, at 2,000
+French meetings — another application, `corespotlightd` and `aned`, then a
+build of another project — and its French searches there took up to half as
+long again. Each run started once the load average had stayed under 3 for
+three minutes with no build running, and from 11:17 also with every other
+process together under one core. Sampled every 15 seconds, and every 5 from
+11:17, other processes used 0.54 and 0.72 of a core on average during the two
+runs of the earlier code, and no build ran during any run that is used.
+
+The benchmark brings load of its own. Spotlight indexed each corpus as it was
+written, and its processes used two to three and a half cores for up to a
+minute after each write. A run of the earlier code spends most of its quarter
+of an hour in searches that take seconds, after that indexing has finished. A
+run of the after code lasts under a minute, so the indexing covered most of
+it: other processes averaged 2.4 and 2.7 cores during the two. The after
+figures were taken beside that work.
+
+Runs taken two days earlier are not used: the earlier code's run was taken on
+battery in Low Power Mode, and a restart lost their logs.
+
+Every figure below is the range of a revision's two runs, measured as in
+Interval 34: a search is the slowest of five runs after a warm-up, a load or
+an index build is the median of three, and typing enters a common word one
+character every 30 ms. Both revisions have the concurrent search, so the
+search figures in the first two tables are the ones the screen runs; the third
+gives the same work on one thread. Every search listed the same number of
+meetings before and after, at every size, and every find the same number of
+matches.
+
+### English
+
+| | 200 meetings | 1,000 meetings | 2,000 meetings |
+|---|---|---|---|
+| Read the folder (`HistoryService.load`) | 55.6–56.6 ms → 55.4 ms | 277–283 ms → 276 ms | 559 ms → 555–639 ms |
+| Load as the screen does (`HistoryModel.load`) | 67.1–68.0 ms → 64.5 ms | 336 ms → 322–325 ms | 670–674 ms → 647–654 ms |
+| Longest main-actor stall during that load | 3.86–6.32 ms → 3.65–10.0 ms | 8.09–10.0 ms → 5.95–8.03 ms | 6.29–7.60 ms → 8.65–10.1 ms |
+| Build the index as the screen does | 13.2–13.7 ms → 11.8–12.0 ms | 63.1–66.2 ms → 57.5–57.8 ms | 122–131 ms → 116–134 ms |
+| Search: rare phrase | 8.60–8.84 ms → 3.01–3.03 ms | 42.3–42.4 ms → 14.3–14.4 ms | 83.8–84.0 ms → 30.5–31.1 ms |
+| Search: common word | 11.9–12.0 ms → 6.13–6.18 ms | 62.9–63.1 ms → 34.2–35.0 ms | 125–126 ms → 69.6–70.1 ms |
+| Search: common word, App Audio only | 6.09–6.11 ms → 3.00–3.01 ms | 31.1–31.2 ms → 16.7–17.2 ms | 63.3–63.7 ms → 34.1–34.5 ms |
+| Search: no match | 8.50–9.41 ms → 3.04–3.14 ms | 42.9–43.1 ms → 15.5–15.8 ms | 84.5–85.0 ms → 31.1–31.7 ms |
+| Search: word with an accent | 175–179 ms → 3.57 ms | 854–869 ms → 19.7–20.7 ms | 1.69–1.71 s → 39.9 ms |
+| Typing a word: longest main-actor stall | 8.10–8.23 ms → 2.53–3.72 ms | 2.10–7.96 ms → 2.15–10.1 ms | 3.90–5.93 ms → 5.95–7.43 ms |
+| Typing a word: until the results are right | 309 ms → 308–310 ms | 342–343 ms → 312–314 ms | 406–421 ms → 347–349 ms |
+| Find in the last transcript | 0.32–0.33 ms → 0.08 ms | 0.40–0.43 ms → 0.26 ms | 0.62–0.64 ms → 0.48 ms |
+| Memory held, folder and index | 26–27 MB → 38–39 MB | 104–105 MB → 126 MB | 226–227 MB → 195–196 MB |
+
+### French
+
+| | 200 meetings | 1,000 meetings | 2,000 meetings |
+|---|---|---|---|
+| Read the folder (`HistoryService.load`) | 57.8–58.5 ms → 56.8–57.1 ms | 294–298 ms → 291 ms | 591–596 ms → 582–589 ms |
+| Load as the screen does (`HistoryModel.load`) | 67.3–67.5 ms → 79.4–79.9 ms | 339–344 ms → 399–402 ms | 703–704 ms → 799–810 ms |
+| Longest main-actor stall during that load | 3.29–5.15 ms → 2.08–5.08 ms | 8.13 ms → 5.98–10.8 ms | 5.92–8.46 ms → 5.94–9.70 ms |
+| Build the index as the screen does | 8.66–8.69 ms → 23.9–24.4 ms | 44.2 ms → 125 ms | 88.4–88.9 ms → 246–249 ms |
+| Search: rare phrase | 207–217 ms → 3.11–3.21 ms | 1.00–1.08 s → 16.0 ms | 2.02–2.10 s → 31.8–32.1 ms |
+| Search: common word | 223–228 ms → 6.58–6.61 ms | 1.10–1.13 s → 36.9–37.0 ms | 2.30–2.34 s → 76.1–78.4 ms |
+| Search: common word, App Audio only | 114–122 ms → 3.22–3.28 ms | 550–552 ms → 18.0–18.2 ms | 1.19–1.20 s → 37.1–37.3 ms |
+| Search: no match | 212–218 ms → 3.19–3.29 ms | 1.07–1.08 s → 15.7–16.0 ms | 2.21–2.25 s → 32.5–33.2 ms |
+| Search: word with an accent | 333–338 ms → 7.39–7.48 ms | 1.73–1.75 s → 40.6–45.8 ms | 3.63–3.66 s → 83.4–86.2 ms |
+| Typing a word: longest main-actor stall | 9.38–11.2 ms → 3.14–3.32 ms | 11.0–11.6 ms → 3.89–4.21 ms | 10.5–11.0 ms → 2.10–3.61 ms |
+| Typing a word: until the results are right | 537–538 ms → 337 ms | 1.45–1.46 s → 348 ms | 2.66–2.72 s → 385–386 ms |
+| Find in the last transcript | 4.74–4.95 ms → 0.09 ms | 4.90–5.48 ms → 0.27 ms | 5.80–5.93 ms → 0.50 ms |
+| Memory held, folder and index | 3 MB → 3 MB | 29 MB → 41 MB | 49 MB → 66–67 MB |
+
+### On one thread
+
+The same work on one thread, at 2,000 meetings.
+
+| | Before | After |
+|---|---|---|
+| English, build the index | 190–191 ms | 198–203 ms |
+| English, rare phrase | 340–344 ms | 30.1–33.3 ms |
+| English, common word | 424–425 ms | 114 ms |
+| English, word with an accent | 7.35–7.39 s | 50.6–51.3 ms |
+| French, build the index | 48.6–48.7 ms | 274–275 ms |
+| French, rare phrase | 8.84–8.85 s | 56.2–57.0 ms |
+| French, common word | 9.47–9.49 s | 129–132 ms |
+| French, word with an accent | 13.8–14.0 s | 162 ms |
+
+### `memchr` and `memcmp`, measured again
+
+Interval 34 found that finding folded bytes with `memchr` and `memcmp`, in
+place of a Swift loop, made no measurable difference, and kept it as no
+slower. Keys are found the same way, so it was measured again at 2,000
+meetings: the after code ran twice as it is and twice with the loop put back,
+alternately, at 11:51, 12:00, 12:06 and 12:12, on the same terms as the runs
+above, with Spotlight indexing through each as through the after runs.
+
+| 2,000 meetings | `memchr` and `memcmp` | Plain loop |
+|---|---|---|
+| English, rare phrase | 30.0–30.9 ms | 36.8 ms |
+| English, common word | 69.6 ms | 77.8–82.9 ms |
+| English, no match | 30.7–31.4 ms | 39.5–40.9 ms |
+| English, word with an accent | 39.6–39.7 ms | 51.4–52.0 ms |
+| English, title fragment | 35.1 ms | 39.5–43.4 ms |
+| English, rare phrase, one thread | 29.2–29.5 ms | 53.6–54.1 ms |
+| English, no match, one thread | 34.1–35.1 ms | 61.3–62.7 ms |
+| English, title fragment, one thread | 89.7–91.5 ms | 88.5–91.7 ms |
+| French, rare phrase | 31.5–31.9 ms | 48.0–48.9 ms |
+| French, common word | 75.5–77.6 ms | 94.1–95.6 ms |
+| French, no match | 32.5–32.7 ms | 48.6–50.0 ms |
+| French, word with an accent | 82.3 ms | 95.9–96.0 ms |
+| French, title fragment | 40.0–40.2 ms | 50.4–51.1 ms |
+| French, rare phrase, one thread | 56.2–58.1 ms | 73.5–74.5 ms |
+| French, no match, one thread | 32.6–32.7 ms | 67.1–68.1 ms |
+| French, title fragment, one thread | 108–113 ms | 102–103 ms |
+
+It now makes a difference, and is kept. As the screen runs them, searches took
+10–36% less time with it. On one thread, a search for a word that occurs
+nowhere took about half the time, in either language, and so did the English
+rare phrase. It gained nothing for the title fragment on one thread, and that
+search in French took 5–11% longer with it. In Interval 34 the spans compared
+through `String.range(of:options:)` — every French span, and every English
+span with an accented name — took most of each search's time, which would have
+hidden a difference of this size.
+
+### What changed, and what did not
+
+- **French text is searched about as fast as English.** At 2,000 meetings, as
+  the screen runs them, French searches without a capture filter took 32–86 ms
+  where they took 2.0–3.7 s, and the same searches in English took 30–70 ms.
+  On one thread, French searches took 30–162 ms against 4.4–14.0 s, 70 to 270
+  times faster.
+- **A word with an accent is found about as fast as a word without one.** As
+  the screen runs them, `été` took 83.4–86.2 ms over French meetings and
+  `josé` 39.9 ms over English ones, against 3.63–3.66 s and 1.69–1.71 s:
+  before, such a query sent every span through `String.range(of:options:)`.
+- **English searches are faster too.** About one English span in twenty-five
+  has an accented name, and before, those spans were compared one character at
+  a time for every query; on one thread they took most of an English search's
+  time. A rare phrase took 30.1–33.3 ms on one thread, against 340–344 ms, and
+  30.5–31.1 ms as the screen runs it, against 83.8–84.0 ms.
+- **English loads changed by a few per cent at most.** At 2,000 meetings,
+  reading the folder took 555–639 ms against 559 ms, loading it as the screen
+  does 647–654 ms against 670–674 ms, and the screen's index build 116–134 ms
+  against 122–131 ms. On one thread the build took 198–203 ms against
+  190–191 ms, for the keys of the spans with an accented name.
+- **Typing settles within 50 ms of the last keystroke, in either language.** At
+  2,000 meetings French results were right 44.9–48.5 ms after it, against
+  2.31–2.38 s, and English results 39.4–39.7 ms after it, against 96–111 ms.
+  In the after runs the main actor was held for at most 11 ms while loading or
+  typing.
+- **Finding within a French transcript** takes under a millisecond, against
+  4.7–5.9 ms.
+- **Building the index costs more for French, so a French load is slower.**
+  Each French span now gets keys, as each ASCII span already got folded bytes,
+  so the build does for French what it does for English: 274–275 ms on one
+  thread at 2,000 meetings, against 48.6–48.7 ms, and 246–249 ms as the screen
+  builds it, against 88.4–88.9 ms. Loading 2,000 French meetings as the screen
+  does took 799–810 ms, against 703–704 ms. For French the screen's concurrent
+  build gains little over one thread, as Interval 34 found when it was slower;
+  for English it takes about three fifths of the one-thread time. A scratch
+  program that built the same keys for as much synthetic French text, in 24
+  parts on six tasks, took about a quarter of its one-thread time, so the work
+  itself seems to divide; it ran once, on a machine still busy after a
+  restart, so that is a rough figure. Why the build does not divide inside the
+  application was not found.
+- **Memory.** The index now holds keys for French text, about as many bytes as
+  the text, some 82 MB for 2,000 meetings, where before it held nothing for a
+  span outside ASCII; for English it adds keys for about one span in
+  twenty-five. The footprint figure rose for French, from 49 MB to 66–67 MB,
+  and fell for English, from 226–227 MB to 195–196 MB. It counts memory the
+  allocator kept from earlier work, as Interval 34 notes, and understates this
+  growth.
+- **What is still compared one character at a time.** A span or a query with a
+  character that has no key: `ß` and `ẞ`, a ligature such as `ﬁ`, `ŉ`, `İ`,
+  Cherokee, a mark that composes with nothing, an emoji sequence or a flag, or
+  a CRLF. German text, where `ß` is common, has such spans; neither corpus has
+  any.
+
+### What these figures do not show
+
+- **The same limits as Interval 34's.** Synthetic one-hour meetings, a warm
+  file cache, no rendering, and a memory figure that understates what the
+  folder takes.
+- **One kind of text outside ASCII.** The French corpus uses precomposed
+  letters and the typographic apostrophe, which are read where they lie. Text
+  with combining marks is read one character at a time when the index is
+  built, and text with a character that has no key is compared through
+  `String.range(of:options:)` at search time; neither corpus has any, so
+  neither cost is measured here.
+- **The load the benchmark brings.** Spotlight indexed each corpus as it was
+  written, and the after runs were measured beside it.
+- **Two runs of each revision, on one machine.** Enough to tell the changes
+  above from the difference between runs; a difference of a few per cent, such
+  as in the English loads, may be noise.
+
 ## What this does not show
 
 - **Most of what the interface costs is unattributed.** The measurement exists
