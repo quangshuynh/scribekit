@@ -146,6 +146,10 @@ nonisolated struct HistoryAudio: Equatable, Sendable {
 /// pane needs a preview, so both come from a ``TranscriptSearchDocument`` that
 /// lives for as long as the History screen is loaded and is thrown away on the
 /// next refresh. The session itself stays small enough to keep in a list.
+///
+/// One thing on it is not read from a source artifact: ``labels``, the name
+/// and pin the user gave the meeting, which come from its derived sidecar and
+/// are kept apart from everything the meeting recorded.
 nonisolated struct HistorySession: Identifiable, Equatable, Sendable {
 
     /// The session's directory inside the save folder.
@@ -205,9 +209,25 @@ nonisolated struct HistorySession: Identifiable, Equatable, Sendable {
     /// opened or exported.
     private(set) var integrity: TranscriptIntegrity
 
+    /// What the user named and pinned the meeting, from its derived sidecar.
+    ///
+    /// Presentation only, and never mistaken for what was recorded: ``title``
+    /// stays the title the meeting was recorded under, and nothing derived
+    /// from these labels is written into a source artifact. A meeting with no
+    /// sidecar, or one ScribeKit refused to read, has none.
+    private(set) var labels = HistoryMeetingLabels.none
+
     /// The directory, which identifies the session uniquely within one scan
     /// and exists for a legacy session that has no recorded identity.
     var id: URL { directory }
+
+    /// The name History shows for the meeting: the one the user gave it, or
+    /// the title it was recorded under when they gave none.
+    var displayTitle: String { labels.displayName ?? title }
+
+    /// Whether the user renamed the meeting, so the title it was recorded
+    /// under is worth showing beside the name.
+    var isRenamed: Bool { labels.displayName != nil }
 
     /// Whether the session has no ScribeKit record.
     var isLegacy: Bool { status == .unrecorded }
@@ -329,6 +349,52 @@ nonisolated struct HistorySession: Identifiable, Equatable, Sendable {
         copy.integrity = integrity(of: reading.observed)
         return copy
     }
+
+    /// The same session, carrying the user's name and pin for it.
+    ///
+    /// - Parameter labels: What the derived sidecar says.
+    /// - Returns: A copy with every recorded fact unchanged.
+    func labelled(_ labels: HistoryMeetingLabels) -> HistorySession {
+        var copy = self
+        copy.labels = labels
+        return copy
+    }
+}
+
+/// The name and pin the user gave a meeting, as History presents them.
+///
+/// Read from `.scribekit/derived.json` beside the meeting's record and never
+/// from anything the meeting itself wrote. A rename changes what the list and
+/// the detail pane call the meeting; it does not change the title in
+/// `session.json`, the heading of `transcript.md` or the folder's name, and
+/// it is not a reason to rewrite any of them.
+nonisolated struct HistoryMeetingLabels: Equatable, Sendable {
+
+    /// The name the user gave the meeting, or `nil` when they gave none.
+    let displayName: String?
+
+    /// Whether the user pinned the meeting to the top of History.
+    let isPinned: Bool
+
+    /// No name and no pin: every meeting until the user says otherwise.
+    static let none = HistoryMeetingLabels(displayName: nil, isPinned: false)
+
+    /// Creates labels.
+    ///
+    /// - Parameters:
+    ///   - displayName: The user's name for the meeting.
+    ///   - isPinned: Whether it is pinned.
+    init(displayName: String?, isPinned: Bool) {
+        self.displayName = displayName
+        self.isPinned = isPinned
+    }
+
+    /// The labels a derived record carries.
+    ///
+    /// - Parameter state: The user's derived state for the meeting.
+    init(_ state: DerivedSessionState) {
+        self.init(displayName: state.displayName, isPinned: state.isPinned)
+    }
 }
 
 /// One session's metadata together with the words that were said in it.
@@ -373,6 +439,14 @@ nonisolated struct TranscriptSearchDocument: Identifiable, Equatable, Sendable {
         self.session = session
         self.spans = spans
         self.review = review
+    }
+
+    /// The same document, its session carrying different labels.
+    ///
+    /// - Parameter labels: The user's name and pin for the meeting.
+    /// - Returns: A copy whose text, review and recorded facts are unchanged.
+    func labelled(_ labels: HistoryMeetingLabels) -> TranscriptSearchDocument {
+        TranscriptSearchDocument(session: session.labelled(labels), spans: spans, review: review)
     }
 
     /// The review candidates that name a span this transcript actually has,

@@ -124,12 +124,15 @@ struct HistoryModelTests {
         let readsAfterLoad = store.readCount
 
         model.query = "closure"
+        await model.waitForSearch()
         #expect(model.results.map(\.session.title) == ["Closures Walkthrough"])
 
         model.query = "blocking"
+        await model.waitForSearch()
         #expect(model.results.map(\.session.title) == ["Standup"])
 
         model.query = "helicopter"
+        await model.waitForSearch()
         #expect(model.results.isEmpty)
 
         #expect(store.readCount == readsAfterLoad)
@@ -141,6 +144,7 @@ struct HistoryModelTests {
         await model.load()
 
         model.query = "closure"
+        await model.waitForSearch()
         #expect(model.results.count == 1)
 
         model.query = ""

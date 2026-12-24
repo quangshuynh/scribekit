@@ -1,9 +1,11 @@
 # History & Search
 
 The History screen lists the meetings in your save folder — completed, failed,
-interrupted, and the one running right now — newest first.
+interrupted, and the one running right now — newest first, with any meeting
+you pinned at the top.
 
-Each row leads with the meeting's title, with its date and capture mode below.
+Each row leads with the meeting's name — the title it was recorded under, or a
+name you gave it — with its date and capture mode below.
 A row states its status only when the meeting did not end normally —
 **Interrupted**, **Failed**, **In Progress** or **Legacy** — so those stand out
 in a long list. Selecting one shows its details — status, times, sources,
@@ -16,7 +18,8 @@ you use for Markdown, or exports a copy of it.
 
 ![History searched for "release": each result quotes the matching words in context, and the find field steps through the matches in one transcript.](../images/history-find.png)
 
-Search is plain, case-insensitive substring matching over meeting titles,
+Search is plain, case-insensitive substring matching over meeting titles —
+both a name you gave a meeting and the title it was recorded under —
 recognised speech, captured application and microphone names, and the name of
 each meeting's capture mode — `App Audio` or `Microphone`. A match in speech
 shows a short excerpt of the passage, verbatim, with the match highlighted and
@@ -52,8 +55,36 @@ meeting, have no capture mode in their record; ScribeKit could capture only
 application audio then, so they are listed as App Audio. A transcript with no
 session record at all has no known mode and appears only under **All**.
 
-There is no date filter. Newest-first order and search cover finding a recent
-or a specific meeting without a second set of controls.
+There is no date filter. Sorting by date, newest or oldest first, and search
+cover finding a recent or a specific meeting without a second set of controls.
+
+## Naming, pinning and sorting
+
+**Rename…** (⇧⌘R) gives a meeting a name of your own, and **Pin** (⇧⌘P) keeps
+it at the top of the list. Both are among a meeting's actions, in the File
+menu for the selected meeting, and on a secondary click on any row.
+
+A name is a label, not an edit. It is kept in `.scribekit/derived.json` beside
+the transcript, with your notes; the title in `session.json`, the transcript's
+own heading and the folder's name keep the title the meeting was recorded
+under, and the details show that title under the name — *Recorded as “Weekly
+sync”*. Search finds a renamed meeting by either. **Use Recorded Title** in the
+rename sheet, or typing the recorded title, removes the name. A meeting with no
+ScribeKit session record has no identity to keep a name or pin beside, so
+neither is offered for it.
+
+The **Sort** menu in the list's footer orders the list **Newest First** (the
+default), **Oldest First**, by **Title** (the name shown, in Finder's order, so
+`Item 2` comes before `Item 10`) or **Longest First**; a meeting with no
+recorded length comes last rather than being given one. Pinned meetings come
+first in every order. While a search is on screen the menu is unavailable:
+results are listed by how well they match, and a pin does not move a result.
+The order is remembered between launches as an application preference, not in
+your save folder.
+
+If a name or pin cannot be saved — the folder is read-only, or the meeting's
+`derived.json` is damaged or from a newer ScribeKit — an alert says why and
+nothing is changed, on screen or on disk.
 
 ## Finding within a transcript
 
@@ -68,6 +99,13 @@ current match is, so a match three hours into a meeting is reached without
 laying out the whole transcript. In **Review**, **Show in Transcript** moves the
 preview to a flagged passage the same way.
 
+A secondary click on a passage's time in the preview offers **Copy Passage**
+and **Copy Passage with Time**, which copy its words exactly as the transcript
+has them, the second after the time it was said. VoiceOver offers Copy Passage
+as an action on the passage. The words themselves can be selected, so a
+secondary click on them offers the usual text menu instead, with **Copy** for
+part of a passage.
+
 Finding reads the text History already loaded and changes nothing: the
 highlight is drawn over the words, `transcript.md` is not opened, and nothing
 is written. Transcription gaps and interruption notices are not yet a find
@@ -80,27 +118,86 @@ preview does not show them.
 `transcript.md` wherever you choose in a standard save panel, offered under the
 meeting folder's own name. The copy is the file byte for byte: Markdown,
 Unicode, line endings and timestamps arrive exactly as they are in the
-transcript, with nothing summarised, cleaned up or re-encoded on the way.
+transcript, with nothing summarised, cleaned up or re-encoded on the way. That
+exact copy is the Markdown export, and it stays the default.
 
-- The copy is written in one atomic step and read back and compared with the
-  transcript before ScribeKit says it was saved. A copy that does not match is
-  removed rather than left to be mistaken for the transcript.
+A finished meeting can also be exported in another format. The save panel has
+a **Format** menu beneath it, with **Markdown (Exact Copy)** chosen to begin
+with, so pressing Return saves the exact copy as before. Choosing another
+format changes the type of file the panel saves, and the extension of its name
+with it. SubRip and WebVTT are dimmed for a meeting that cannot be exported as
+subtitles, and the panel says why before you choose where to save. Plain Text
+and JSON are always offered.
+
+| Format | Extension | What it holds |
+| --- | --- | --- |
+| Markdown (exact copy) | `.md` | `transcript.md`, byte for byte |
+| Plain text | `.txt` | The title, the header's facts as `Key: Value` lines, then each passage: its time as the transcript states it, and its words |
+| JSON | `.json` | The recorded facts — title, identity, start and end, capture mode, sources, language — the transcript's integrity verdict, and each passage's index, clock time, minute heading and words, with its recorded start and end when those pass every check |
+| SubRip | `.srt` | One subtitle per passage, timed by its recorded start and end |
+| WebVTT | `.vtt` | The same, as WebVTT |
+
+- Every format is made from one read of the transcript — the read its
+  integrity verdict comes from — and a passage's words are never reflowed,
+  trimmed, corrected or summarised. Plain text and JSON carry the header and
+  the passages; gap, pause and interruption remarks and the closing block stay
+  in the Markdown. Subtitles change only what their formats cannot hold: a
+  carriage return becomes a line feed, a blank line inside a passage is left
+  out because it would end the subtitle there, and WebVTT writes `&`, `<` and
+  `>` as `&amp;`, `&lt;` and `&gt;`.
+- A name you gave the meeting yourself is written in plain text and JSON
+  labelled as yours, beside the recorded title and never in its place.
+- **Subtitles are timed only by what was measured.** They are possible only for
+  a meeting that recorded each passage's start and end in its captured audio
+  when it closed — see [Passage Timing](../reference/passage-timing.md) — and
+  whose transcript is verified as the file ScribeKit closed. No time is ever
+  worked out from the transcript's clock times, filled in, padded or guessed:
+  when the recorded times are missing, damaged, for another meeting or no
+  longer match the transcript's passages, subtitles are refused with the
+  reason, and nothing is written. Meetings recorded before ScribeKit kept
+  passage times have none. A JSON export of such a meeting is still written,
+  without times, and says why.
+- Subtitle times are the recorded seconds rounded to the millisecond. They
+  count from the first captured frame and leave out time spent paused, so they
+  line up with the meeting's retained recording rather than with the clock.
+- A transcript that is not laid out the way ScribeKit writes one can only be
+  exported as an exact copy: another format chosen for it is refused, with the
+  reason, and nothing is written.
+- Every format is written the same way. The file is first written to a private
+  staging folder on the destination's disk, flushed, read back and compared
+  with what was meant to be written, and only then moved into place in one
+  step, where it is read back and compared once more. An export that does not
+  match is never left to be mistaken for the real thing.
+- A file you agreed to replace is exchanged for the export in one step, and
+  exchanged back if the export then fails its check or cannot be read back, so
+  it is put back as it was. The replacement keeps the earlier file's
+  permissions, so a file only you could read stays that way. Two cases are
+  narrower. Some disks cannot exchange two files in one step; on one of those
+  the earlier file is replaced outright, so an export that then fails its
+  check leaves neither, and the message says so. And if an earlier file cannot
+  be put back, ScribeKit keeps it rather than deleting it, and the message says
+  where it is.
 - The save panel asks before replacing an existing file. ScribeKit refuses the
   meeting's own transcript as a destination, and anywhere inside a meeting
-  folder, so an export can never add to or replace a meeting's own files. A
-  copy directly in the save folder, beside the meeting folders, is allowed.
+  folder — a symbolic link there included, even one that points elsewhere —
+  so an export can never add to or replace a meeting's own files. A copy
+  directly in the save folder, beside the meeting folders, is allowed.
 - A meeting that is still being written cannot be exported until it finishes.
   A transcript that has gone missing or cannot be read is reported, and
-  nothing is written.
-- The result appears under the actions and is announced to VoiceOver: where the
-  copy went, with **Show in Finder**, or why nothing was written. The button is
-  in the Tab order with the other file actions.
+  nothing is written. So is a full disk, a location ScribeKit may not write
+  to, a read-only disk, a locked file, or a file that appeared after you chose
+  the location.
+- The result appears under the actions and is announced to VoiceOver: what was
+  written — an exact copy, or what was made from the transcript and whether
+  passage times were left out — and where, with **Show in Finder**; or why
+  nothing was written. **Try Again…** offers the same name and format. The
+  button is in the Tab order with the other file actions.
 
-Export is local. The copy goes only to the place you chose; ScribeKit does not
+Export is local. The file goes only to the place you chose; ScribeKit does not
 upload it, share it with another service or log anything about it but its
-length. There is deliberately no Share menu, because its destinations — Mail,
-Messages, AirDrop — send the file off the Mac; share the exported copy from the
-Finder if that is what you want.
+format, its length and the outcome. There is deliberately no Share menu,
+because its destinations — Mail, Messages, AirDrop — send the file off the Mac;
+share the exported file from the Finder if that is what you want.
 
 ## Transcript integrity
 
@@ -161,12 +258,16 @@ finishes. There is no filesystem watcher, so a session added by something else
 while History is open appears on the next refresh.
 
 Whole transcripts are held in memory while History is open, so its cost grows
-with the folder. Measured on this Mac in a debug build: 200 one-hour meetings —
-48,000 spans, 7.9 MB of transcript — load in 0.82 s, for a 17 MB memory
-increase. In an optimised build, the slowest search over a synthetic folder of
-the same size took 20 ms per keystroke, and finding within one three-hour
-transcript took under a millisecond; see
-[Performance](../PERFORMANCE.md#interval-31-history-search-and-transcript-find).
+with the folder. It was measured on this Mac in an optimised build, over
+synthetic folders of one-hour meetings. 2,000 of them loaded in under a second.
+Searching runs beside the window rather than holding it: while a word was typed
+into the search field, the window was never held for more than 15 ms. Searching
+text with accents, such as a French transcript, compares every passage
+character by character, and over 2,000 meetings it took up to 4.6 seconds.
+Meanwhile the list keeps the earlier results and shows its progress. Finding
+within one transcript takes milliseconds. See
+[Performance](../PERFORMANCE.md#interval-34-history-at-200-1000-and-2000-meetings).
 
-There is no editor, no rename and no delete. The files are yours to manage in
-the Finder; export writes a copy only where you choose.
+There is no transcript editor and no delete, and no file or folder is ever
+renamed: a name you give a meeting is kept beside its notes. The files are
+yours to manage in the Finder; export writes a copy only where you choose.

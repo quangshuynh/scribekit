@@ -4,6 +4,81 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Export formats and reliable exports
+
+- **Export in another format.** The export save panel has a **Format** menu:
+  **Markdown (Exact Copy)**, chosen to begin with, Plain Text, JSON, SubRip
+  (`.srt`) and WebVTT (`.vtt`). Every format is made from one read of the
+  transcript, and a passage's words are never reflowed, corrected or
+  summarised. A name you gave the meeting is written labelled as yours.
+- **Passage timing.** A meeting that closes now records where each passage
+  starts and ends in its captured audio, once, in `.scribekit/timing.json`.
+  Subtitles are offered only when those times pass every check against a
+  verified transcript; otherwise SubRip and WebVTT are dimmed with the reason,
+  and a JSON export leaves the times out and says why. No time is worked out
+  from the transcript's clock times. Meetings recorded before this have none.
+- **Exports are staged, checked and published in one step.** An export is
+  written to a staging folder on the destination's disk, read back and
+  compared, then moved into place and compared again. A file you agreed to
+  replace is exchanged for the export in one step and put back if the export
+  then fails its check, and the replacement keeps its permissions. On a disk
+  that cannot exchange two files the earlier file is replaced outright, and an
+  earlier file that cannot be put back is kept, never deleted, and its place
+  named. A full disk, a location ScribeKit may not write to, a read-only disk,
+  a locked file or a file that appeared after you chose the location is
+  reported, and nothing is written.
+- **Try Again…** follows an export that failed for a reason that may clear,
+  with the same name and format.
+- **A symbolic link inside a meeting folder is refused** as an export
+  destination, even one pointing elsewhere: the export would replace the link
+  with a file in the meeting folder.
+- **A blank line inside a passage no longer loses the words after it.** History's
+  search and preview, a copied passage and every format made from the
+  transcript keep a passage's words up to the next timestamp, heading or
+  remark. The transcript itself was never changed.
+
+### Naming, pinning and sorting meetings
+
+- **Rename a meeting.** **Rename…** (⇧⌘R) gives a meeting a name of your own.
+  The name is kept in `.scribekit/derived.json` with your notes; the title in
+  `session.json`, the transcript's heading and the folder keep the recorded
+  title, which the details show under the name. Search finds a renamed
+  meeting by either.
+- **Pin a meeting.** **Pin** (⇧⌘P) keeps a meeting at the top of History while
+  nothing is searched for; a search still lists results by how well they
+  match.
+- **Sort History** newest or oldest first, by title or longest first,
+  remembered between launches. A meeting with no recorded length sorts last
+  rather than being given one.
+- **Copy a passage.** A secondary click on a passage's time in the transcript
+  preview copies its words verbatim, or after the time it was said.
+- **Menu commands for the selected meeting.** Rename, Pin, Export Transcript…
+  (⇧⌘E) and Show Meeting in Finder are in the File menu.
+- Changes to a meeting's name, pin and notes take turns: one made while another
+  is still being written waits for it rather than being refused as a change
+  made elsewhere, and choosing Pin twice in quick succession pins and then
+  unpins.
+- `derived.json` becomes version 2 only for a meeting you rename or pin. Every
+  other record is still written as version 1, key for key what 0.2.0 wrote,
+  and 0.2.0 leaves a version 2 record untouched.
+
+### History with large save folders
+
+- **History stays responsive while it searches.** Search runs off the main
+  actor, over several meetings at once, and each keystroke abandons the search
+  before it. The list keeps the earlier results, says which search they
+  answer, and shows progress once a search has run for a quarter of a second.
+  Matching, ranking and order are unchanged.
+- **A save folder is read on several tasks at once**, one per processor less
+  two, so threads are left for transcription. A load that a newer one replaces
+  stops reading.
+- Measured before and after over synthetic folders of 200, 1,000 and 2,000
+  one-hour meetings. At 2,000, the folder is read in a third to two fifths
+  of the time. While a word was typed, the window was held for at most 15 ms, where
+  it had been held for up to 0.6 s in English and 9.8 s in French. Searching
+  text with accents is still the slowest search, at up to 4.6 seconds. See
+  `docs/PERFORMANCE.md`; `Tools/HistoryBenchmark` repeats the run.
+
 ### History export and transcript integrity
 
 - **Export a transcript from History.** **Export…** saves an exact,

@@ -12,11 +12,12 @@ import SwiftUI
 /// transcript preview is text and the actions hand a file to the Finder or to
 /// another application.
 ///
-/// Two things here are the user's own and are written: the notes they type and
-/// the review passages they mark as dealt with. Both go to
-/// `.scribekit/derived.json` through ``DerivedSessionModel`` and reach nothing
-/// else, so the transcript, the recording, the session record and the review
-/// sidecar stay byte-identical however much is written in this pane.
+/// A few things here are the user's own and are written: the notes they type,
+/// the review passages they mark as dealt with, and the name and pin they give
+/// the meeting. All of them go to `.scribekit/derived.json` through
+/// ``DerivedSessionModel`` and reach nothing else, so the transcript, the
+/// recording, the session record and the review sidecar stay byte-identical
+/// however much is written in this pane.
 ///
 /// The pane reads top to bottom in the order of attention: what the meeting
 /// was, anything in it that may need a second listen, the user's notes, then
@@ -113,10 +114,24 @@ struct HistorySessionDetailView: View {
     /// transcript should be read.
     private var heading: some View {
         VStack(alignment: .leading, spacing: Spacing.xSmall) {
-            Text(session.title)
-                .textRole(.pageTitle)
-                .textSelection(.enabled)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+                if session.labels.isPinned {
+                    Image(systemName: "pin.fill")
+                        .foregroundStyle(.secondary)
+                        .help("Pinned")
+                        .accessibilityLabel("Pinned")
+                }
+                Text(session.displayTitle)
+                    .textRole(.pageTitle)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            if session.isRenamed {
+                Text("Recorded as “\(session.title)”")
+                    .textRole(.metadata)
+                    .textSelection(.enabled)
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xSmall) {
                 if let mode = session.knownCaptureMode {
@@ -190,8 +205,8 @@ struct HistorySessionDetailView: View {
                   ? "Export Transcript…"
                   : "Export is available once the meeting has finished")
             .accessibilityLabel("Export Transcript")
-            .accessibilityHint("Save an exact copy of this meeting's transcript to a location you choose. "
-                               + "The meeting's own files are not changed.")
+            .accessibilityHint("Save this meeting's transcript to a location you choose, as an exact copy "
+                               + "or in another format. The meeting's own files are not changed.")
             .disabled(!model.canExport(session))
 
             if let audio = session.audio {
@@ -203,6 +218,32 @@ struct HistorySessionDetailView: View {
                 .help("Show Audio in Finder")
                 .accessibilityHint("Reveal this meeting's audio file in the Finder")
             }
+
+            Button {
+                model.beginRenaming(session)
+            } label: {
+                Label("Rename…", systemImage: "pencil")
+            }
+            .help(model.canLabel(session)
+                  ? "Rename Meeting…"
+                  : "This meeting has no ScribeKit session record to keep a name beside")
+            .accessibilityLabel("Rename Meeting")
+            .accessibilityHint("Give this meeting a name of your own. The transcript and its folder keep "
+                               + "the recorded title.")
+            .disabled(!model.canLabel(session))
+
+            Button {
+                Task { await model.togglePinned(for: session) }
+            } label: {
+                Label(session.labels.isPinned ? "Unpin" : "Pin",
+                      systemImage: session.labels.isPinned ? "pin.slash" : "pin")
+            }
+            .help(model.canLabel(session)
+                  ? (session.labels.isPinned ? "Unpin Meeting" : "Pin Meeting")
+                  : "This meeting has no ScribeKit session record to keep a pin beside")
+            .accessibilityLabel(session.labels.isPinned ? "Unpin Meeting" : "Pin Meeting")
+            .accessibilityHint("Pinned meetings are listed first when you are not searching")
+            .disabled(!model.canLabel(session))
         }
         .fixedSize()
     }
@@ -238,7 +279,7 @@ struct HistorySessionDetailView: View {
             ) {
                 HStack(spacing: Spacing.small) {
                     Button("Show in Finder") { model.showInFinder(result.destination) }
-                        .accessibilityHint("Reveal the exported copy in the Finder")
+                        .accessibilityHint("Reveal the exported file in the Finder")
                     Button("Dismiss") { model.dismissExportFeedback() }
                 }
             }
@@ -249,26 +290,69 @@ struct HistorySessionDetailView: View {
                 title: "Transcript not exported",
                 message: message + " The meeting's own files are unchanged."
             ) {
-                Button("Dismiss") { model.dismissExportFeedback() }
+                HStack(spacing: Spacing.small) {
+                    if model.canRetryExport(session) {
+                        Button("Try Again…") { Task { await model.retryExport(of: session) } }
+                            .accessibilityHint("Choose where to save the export again")
+                    }
+                    Button("Dismiss") { model.dismissExportFeedback() }
+                }
             }
         }
     }
 
-    /// What a confirmed export says about the copy.
+    /// What a confirmed export says about the file it wrote.
     ///
-    /// - Parameter result: The confirmed copy.
+    /// The exact copy is described as one; every other format as what was
+    /// made from the transcript, with what the transcript's integrity says
+    /// about its source and, for JSON, why passage times were left out.
+    ///
+    /// - Parameter result: The confirmed export.
     /// - Returns: The message.
     static func exportSuccessMessage(for result: TranscriptExportResult) -> String {
         let size = Int64(result.byteCount).formatted(.byteCount(style: .file))
-        let base = "An exact copy (\(size)) was saved as “\(result.destination.lastPathComponent)”."
+        let name = result.destination.lastPathComponent
+        guard result.format != .markdown else {
+            let base = "An exact copy (\(size)) was saved as “\(name)”."
+            switch result.integrity {
+            case .verified:
+                return base + " It matches the checksum ScribeKit recorded when this meeting closed."
+            case .changed:
+                return base + " The transcript had changed since ScribeKit closed it, so the copy matches the "
+                    + "file as it is now, not as ScribeKit wrote it."
+            case .unverified:
+                return base
+            }
+        }
+
+        var message = "\(Self.exportedFileDescription(result.format)) (\(size)) was saved as “\(name)”."
         switch result.integrity {
         case .verified:
-            return base + " It matches the checksum ScribeKit recorded when this meeting closed."
+            message += " It was made from the transcript as ScribeKit closed it, which still matches the "
+                + "checksum recorded then."
         case .changed:
-            return base + " The transcript had changed since ScribeKit closed it, so the copy matches the file "
+            message += " The transcript had changed since ScribeKit closed it, so this was made from the file "
                 + "as it is now, not as ScribeKit wrote it."
         case .unverified:
-            return base
+            break
+        }
+        if let omitted = result.passageTimesOmitted {
+            message += " Passage times were left out. " + omitted.explanation
+        }
+        return message
+    }
+
+    /// What kind of file an export in a format is, to begin a sentence.
+    ///
+    /// - Parameter format: The format.
+    /// - Returns: The description.
+    private static func exportedFileDescription(_ format: TranscriptExportFormat) -> String {
+        switch format {
+        case .markdown: "An exact copy"
+        case .plainText: "A plain-text version"
+        case .json: "A JSON version"
+        case .subRip: "A SubRip subtitle file"
+        case .webVTT: "A WebVTT subtitle file"
         }
     }
 
@@ -791,10 +875,31 @@ struct HistorySessionDetailView: View {
             }
         }
         .padding(.horizontal, -Spacing.small)
+        .contextMenu {
+            Button("Copy Passage") {
+                Self.copy(HistoryModel.copiedText(of: span, includingTime: false))
+            }
+            Button("Copy Passage with Time") {
+                Self.copy(HistoryModel.copiedText(of: span, includingTime: true))
+            }
+        }
         .id(Self.rowID(span.index))
         .accessibilityElement(children: .combine)
         .accessibilityValue(Self.matchAccessibilityValue(matchCount: matches.count, hasCurrent: current != nil))
+        .accessibilityAction(named: "Copy Passage") {
+            Self.copy(HistoryModel.copiedText(of: span, includingTime: false))
+        }
         .accessibilityFocused($focusedSpan, equals: span.index)
+    }
+
+    /// Puts text on the general pasteboard, replacing what was there.
+    ///
+    /// Only when the user asks, and only the passage they asked for.
+    ///
+    /// - Parameter text: The text to copy.
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// What a preview row adds for assistive technology about find matches in

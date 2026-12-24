@@ -128,6 +128,19 @@ nonisolated protocol HistoryStoring: Sendable {
     /// - Returns: Its bytes, or `nil` when there is none or it cannot be read.
     func reviewData(at url: URL) -> Data?
 
+    /// Reads the bytes of a session's derived sidecar, for the name and pin
+    /// the user gave the meeting.
+    ///
+    /// Absence and failure are the same answer, as they are for the review
+    /// sidecar: the labels are presentation, and a meeting whose sidecar
+    /// cannot be read is listed under the title it was recorded with. The
+    /// detail pane reads the sidecar again on its own and says what was wrong
+    /// with it.
+    ///
+    /// - Parameter url: The sidecar's location.
+    /// - Returns: Its bytes, or `nil` when there is none or it cannot be read.
+    func derivedData(at url: URL) -> Data?
+
     /// Describes a file without opening it.
     ///
     /// - Parameter url: The file's location.
@@ -186,6 +199,11 @@ nonisolated struct FileManagerHistoryStore: HistoryStoring {
     }
 
     func reviewData(at url: URL) -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    func derivedData(at url: URL) -> Data? {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return nil }
         return try? Data(contentsOf: url)
     }

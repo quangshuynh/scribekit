@@ -23,6 +23,12 @@ struct HistoryView: View {
     @State private var searchFocus = HistorySearchFocus()
     @FocusState private var searchFieldFocused: Bool
 
+    /// How the list is ordered while nothing is searched for, remembered
+    /// between launches. A preference about the window, not about any
+    /// meeting, so it is kept in the application's defaults and never in the
+    /// save folder.
+    @AppStorage("HistorySortOrder") private var sortOrder = HistorySortOrder.newestFirst
+
     /// Creates the screen.
     ///
     /// - Parameters:
@@ -50,6 +56,26 @@ struct HistoryView: View {
         }
         .task { await model.load() }
         .focusedSceneValue(\.historySearchFocus, searchFocus)
+        .focusedSceneValue(\.historyMeetingActions, meetingActions)
+        .onChange(of: sortOrder, initial: true) { _, order in
+            model.sortOrder = order
+        }
+        .sheet(item: renamingBinding) { session in
+            RenameMeetingSheet(
+                session: session,
+                onRename: { name in Task { await model.finishRenaming(name) } },
+                onCancel: { model.cancelRenaming() }
+            )
+        }
+        .alert(
+            model.labelFailure?.title ?? "",
+            isPresented: labelFailureBinding,
+            presenting: model.labelFailure
+        ) { _ in
+            Button("OK") { model.dismissLabelFailure() }
+        } message: { failure in
+            Text(failure.message)
+        }
         .onChange(of: searchFocus.requestCount) { _, _ in
             searchFieldFocused = true
         }
@@ -145,6 +171,18 @@ struct HistoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("History unavailable. \(message)")
+        } else if model.results.isEmpty, model.isSearching {
+            // Nothing listed yet for the query being matched: say so once the
+            // search has taken long enough to notice, and claim nothing about
+            // the query before then.
+            centred {
+                if model.showsSearchProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Searching…")
+                        .textRole(.secondaryBody)
+                }
+            }
         } else if model.results.isEmpty {
             VStack(spacing: 0) {
                 problemsList
@@ -227,7 +265,12 @@ struct HistoryView: View {
     private func row(for result: HistorySearchResult) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xSmall) {
-                Text(result.session.title)
+                if result.session.labels.isPinned {
+                    Image(systemName: "pin.fill")
+                        .imageScale(.small)
+                        .foregroundStyle(.secondary)
+                }
+                Text(result.session.displayTitle)
                     .textRole(.groupTitle)
                     .lineLimit(1)
                 Spacer(minLength: Spacing.xSmall)
@@ -257,6 +300,29 @@ struct HistoryView: View {
         .padding(.vertical, Spacing.xSmall)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(result.accessibilityDescription(date: Self.dateDescription(for: result.session)))
+        .contextMenu { rowMenu(for: result.session) }
+    }
+
+    /// What a meeting's row offers on a secondary click.
+    ///
+    /// The same actions the detail pane and the menu bar offer, for a
+    /// meeting that need not be the selected one.
+    ///
+    /// - Parameter session: The meeting.
+    @ViewBuilder
+    private func rowMenu(for session: HistorySession) -> some View {
+        if model.canLabel(session) {
+            Button(session.labels.isPinned ? "Unpin" : "Pin") {
+                Task { await model.togglePinned(for: session) }
+            }
+            Button("Rename…") {
+                model.beginRenaming(session)
+            }
+            Divider()
+        }
+        Button("Show in Finder") {
+            model.showInFinder(session.transcriptURL)
+        }
     }
 
     /// A meeting's status as a word, with a symbol in its tone.
@@ -273,6 +339,7 @@ struct HistoryView: View {
             Text(countDescription)
                 .textRole(.metadata)
             Spacer()
+            sortMenu
             Button {
                 Task { await model.load() }
             } label: {
@@ -288,9 +355,60 @@ struct HistoryView: View {
         .padding(.vertical, Spacing.small)
     }
 
+    /// How the list is ordered while nothing is being searched for.
+    ///
+    /// Withdrawn while a query is typed: search results are listed by how
+    /// well they match, and a sort that silently did nothing would mislead.
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $sortOrder) {
+                ForEach(HistorySortOrder.allCases) { order in
+                    Text(order.displayName).tag(order)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .disabled(!TranscriptSearch.normalized(model.query).isEmpty)
+        .help(TranscriptSearch.normalized(model.query).isEmpty
+              ? "Sort Meetings"
+              : "Search results are listed by how well they match")
+        .accessibilityLabel("Sort meetings")
+        .accessibilityValue(sortOrder.displayName)
+        .accessibilityHint("Pinned meetings stay at the top in every order")
+    }
+
+    /// The rename sheet's presentation, driven by the model.
+    private var renamingBinding: Binding<HistorySession?> {
+        Binding(
+            get: { model.renaming },
+            set: { if $0 == nil { model.cancelRenaming() } }
+        )
+    }
+
+    /// Whether a failed rename or pin is being explained.
+    private var labelFailureBinding: Binding<Bool> {
+        Binding(
+            get: { model.labelFailure != nil },
+            set: { if !$0 { model.dismissLabelFailure() } }
+        )
+    }
+
+    /// The selected meeting's actions, for the menu bar.
+    private var meetingActions: HistoryMeetingActions? {
+        guard let selection, let session = model.document(for: selection)?.session else { return nil }
+        return HistoryMeetingActions(model: model, session: session)
+    }
+
     /// How many meetings are listed, and how many the folder holds.
     private var countDescription: String {
         guard model.unavailableMessage == nil, !model.isLoading else { return "" }
+        if model.showsSearchProgress { return "Searching…" }
         return Self.countDescription(
             listed: model.results.count,
             total: model.sessionCount,
@@ -298,16 +416,19 @@ struct HistoryView: View {
         )
     }
 
-    /// Whether a query or a filter is narrowing the list.
+    /// Whether a query or a filter is narrowing the list on screen.
+    ///
+    /// Judged by what the listed results answer rather than by what is in
+    /// the search field, which can be ahead of them while a search runs.
     private var isNarrowed: Bool {
-        !TranscriptSearch.normalized(model.query).isEmpty || model.filter != .all
+        !model.listedQuery.isEmpty || model.listedFilter != .all
     }
 
     /// What the list says when it has nothing to show.
     private var emptyListDescription: String {
         Self.emptyListDescription(
-            query: TranscriptSearch.normalized(model.query),
-            filter: model.filter,
+            query: model.listedQuery,
+            filter: model.listedFilter,
             sessionCount: model.sessionCount
         )
     }

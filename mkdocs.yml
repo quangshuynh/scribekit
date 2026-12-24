@@ -127,6 +127,7 @@ nav:
   - Development:
       - Building: development/building.md
       - Testing: development/testing.md
+      - Troubleshooting: development/troubleshooting.md
       - Architecture Boundaries: development/architecture-boundaries.md
       - Visual Design: development/visual-design.md
       - Speaker Diarization Research: development/speaker-diarization.md
@@ -137,5 +138,6 @@ nav:
       - Session Metadata: reference/session-metadata.md
       - Review Metadata: reference/review-metadata.md
       - Derived Metadata: reference/derived-metadata.md
+      - Passage Timing: reference/passage-timing.md
       - Limitations: reference/limitations.md
       - Releases: reference/releases.md

@@ -145,9 +145,9 @@ The build pipeline is green and the full test suite is passing.
 | | |
 | --- | --- |
 | **macOS** | 26.5 or later. Earlier versions are not supported and macOS will refuse to launch the build. |
-| **Mac** | Tested on Apple Silicon. The project builds a universal binary, but nothing has been built or validated on Intel. |
-| **Xcode** | 26 or later. Building ScribeKit is currently the only way to run it. |
-| **Speech model** | The on-device model for your recognition language must already be installed. ScribeKit does not download models and has no network fallback; a language whose model is missing is listed and disabled. |
+| **Mac** | Tested on Apple Silicon. A Release archive is a universal binary, but its Intel slice has never been run. |
+| **Xcode** | Verified with Xcode 26.6 and 27.2. Building ScribeKit is currently the only way to run it. |
+| **Speech model** | The on-device model for your recognition language must already be installed. ScribeKit does not download models and has no network fallback; a language whose model is missing is listed as *not installed*, and a meeting cannot start in it. |
 | **Permission** | Screen & System Audio Recording, which macOS asks for the first time ScribeKit looks for capture sources. Microphone meetings need Microphone permission instead. |
 
 More detail in

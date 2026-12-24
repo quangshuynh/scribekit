@@ -5,7 +5,6 @@
 
 import AppKit
 import Foundation
-import UniformTypeIdentifiers
 
 /// Owns the History screen: what was found in the save folder, what the user
 /// typed into the search field, and what matched it.
@@ -77,14 +76,23 @@ final class HistoryModel {
     /// Where the last transcript export stands.
     private(set) var exportState: ExportState = .idle
 
+    /// The file name and format of the last failed export, when choosing a
+    /// location again could succeed.
+    private var exportRetry: TranscriptExportChoice?
+
+    /// Whether an export's save panel is being prepared or is open, so a
+    /// second click cannot open another one over it.
+    private var isChoosingExportDestination = false
+
     /// The save folder the current listing came from.
     private(set) var destination: URL?
 
     /// What the user typed into the search field.
     ///
-    /// Setting it re-runs the search over the documents already in memory. No
-    /// file is read, so a keystroke costs a walk over text that is already
-    /// there.
+    /// Setting it starts a search over the documents already in memory, off
+    /// the main actor, and abandons the one before it. No file is read, and
+    /// typing never waits for matching: ``results`` keeps answering the
+    /// previous query until the new search finishes.
     var query = "" {
         didSet {
             guard query != oldValue else { return }
@@ -103,9 +111,56 @@ final class HistoryModel {
         }
     }
 
-    /// The sessions ``filter`` admits that match ``query``, best match first,
-    /// or every one it admits when nothing has been typed.
+    /// How meetings are ordered while nothing is being searched for.
+    ///
+    /// Pinned meetings come first in every order. A search lists its results
+    /// by how well they match and ignores this, so changing it while a query
+    /// is on screen changes nothing until the query is cleared.
+    var sortOrder: HistorySortOrder = .newestFirst {
+        didSet {
+            guard sortOrder != oldValue, TranscriptSearch.normalized(query).isEmpty else { return }
+            refreshResults()
+        }
+    }
+
+    /// Why the last rename or pin could not be saved, while the screen is
+    /// still saying so.
+    private(set) var labelFailure: LabelFailure?
+
+    /// A rename or pin that did not happen, and why.
+    struct LabelFailure: Equatable {
+        /// What the user asked for, as a title for the alert.
+        let title: String
+
+        /// What ScribeKit found, and that it changed nothing.
+        let message: String
+    }
+
+    /// The sessions ``listedFilter`` admits that match ``listedQuery``, best
+    /// match first, or every one it admits when nothing has been typed.
+    ///
+    /// The same as ``query`` and ``filter`` except while ``isSearching``.
     private(set) var results: [HistorySearchResult] = []
+
+    /// The query ``results`` answers, as it was matched: trimmed, with runs of
+    /// whitespace made one space.
+    private(set) var listedQuery = ""
+
+    /// The filter ``results`` answers.
+    private(set) var listedFilter = HistoryCaptureFilter.all
+
+    /// Whether a search for the current query and filter is still running,
+    /// so ``results`` still answers earlier ones.
+    private(set) var isSearching = false
+
+    /// Whether that search has run long enough to say so on screen.
+    ///
+    /// Set a moment after a search starts rather than at once, so a search
+    /// that finishes within a frame or two never flashes a progress indicator.
+    private(set) var showsSearchProgress = false
+
+    /// How long a search runs before the screen says it is searching.
+    static let searchProgressDelay: Duration = .milliseconds(250)
 
     /// What the user typed into the selected transcript's find field.
     ///
@@ -155,9 +210,9 @@ final class HistoryModel {
     private let saveLocation: SaveLocationPersisting
     private let exporter: TranscriptExporter
 
-    /// Asks the user where to save a copy, given a suggested filename and
-    /// what the panel should say, and answers `nil` when they cancel.
-    private let chooseExportDestination: @MainActor (String, String) -> URL?
+    /// Asks the user where to save an export and in which format, given what
+    /// the panel should offer, and answers `nil` when they cancel.
+    private let chooseExportDestination: @MainActor (TranscriptExportRequest) -> TranscriptExportChoice?
 
     /// The meeting whose derived state is currently attached.
     ///
@@ -166,6 +221,31 @@ final class HistoryModel {
     /// notes editor and the reviewed marks detached from a meeting that is
     /// still on screen.
     private var selectedSessionID: URL?
+
+    /// The search in flight, cancelled when another replaces it.
+    private var searchTask: Task<Void, Never>?
+
+    /// Waits to mark the search in flight as slow.
+    private var searchProgressTask: Task<Void, Never>?
+
+    /// Counts searches, so only the latest one's results are ever shown.
+    private var searchGeneration = 0
+
+    /// Counts loads, so a load that finishes after a later one started
+    /// cannot replace the later one's listing with an older one.
+    private var loadGeneration = 0
+
+    /// The read of the save folder under way, cancelled when a later load
+    /// replaces it so that two reads never share the processor.
+    private var folderRead: Task<Bool, Never>?
+
+    /// Names and pins written while the folder was being read, which that
+    /// read may have missed; applied to its listing once it is in.
+    private var labelsWrittenDuringLoad: [URL: HistoryMeetingLabels] = [:]
+
+    /// Changes to names and pins take turns, so that one asked for while
+    /// another is still being written starts from what that one wrote.
+    private let labelTurns = SerialTurns()
 
     /// Creates the model.
     ///
@@ -184,15 +264,17 @@ final class HistoryModel {
     ///   - exporter: Copies a transcript to a location the user chose. The
     ///     default reaches the real filesystem; tests substitute one built on
     ///     a double.
-    ///   - chooseExportDestination: Asks the user where to save a copy. The
-    ///     default runs a system save panel; tests substitute a decision.
+    ///   - chooseExportDestination: Asks the user where to save an export and
+    ///     in which format. The default runs a system save panel with a
+    ///     Format menu; tests substitute a decision.
     init(
         service: HistoryService = HistoryService(),
         saveLocation: SaveLocationPersisting = SecurityScopedSaveLocationStore(),
         player: RetainedAudioPlayer? = nil,
         derived: DerivedSessionModel? = nil,
         exporter: TranscriptExporter = TranscriptExporter(),
-        chooseExportDestination: @escaping @MainActor (String, String) -> URL? = HistoryModel.runExportPanel
+        chooseExportDestination: @escaping @MainActor (TranscriptExportRequest) -> TranscriptExportChoice?
+            = TranscriptExportPanel.run
     ) {
         self.service = service
         self.saveLocation = saveLocation
@@ -242,12 +324,21 @@ final class HistoryModel {
     /// detaches it only when that session is no longer in the folder. A
     /// listing being rebuilt is not the user leaving a meeting.
     func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        folderRead?.cancel()
+        labelsWrittenDuringLoad = [:]
         player.stop()
+        cancelSearch()
         state = .loading
         index = .empty
         results = []
 
-        await readFolder()
+        let read = Task { await readFolder(generation: generation) }
+        folderRead = read
+        guard await read.value else { return }
+        folderRead = nil
+        reapplyLabelsWrittenDuringLoad()
         refreshResults()
         await selectSession(selectedSessionID)
     }
@@ -257,29 +348,41 @@ final class HistoryModel {
     /// Split out so that every outcome — a bookmark that will not restore, no
     /// folder at all, a folder that will not list, or a successful read —
     /// leaves ``load()`` free to re-attach the selection afterwards.
-    private func readFolder() async {
+    ///
+    /// The index is built off the main actor, after the folder is read.
+    ///
+    /// - Parameter generation: The load this read belongs to.
+    /// - Returns: `false` when a later load started while this one was
+    ///   reading, in which case nothing was changed and the later load owns
+    ///   the screen. That load cancels this read, which stops reading
+    ///   meeting folders it has not reached yet.
+    private func readFolder(generation: Int) async -> Bool {
         let folder: URL?
         do {
             folder = try saveLocation.restore()
         } catch {
             destination = nil
             state = .unavailable(message: Self.message(for: error))
-            return
+            return true
         }
         guard let folder else {
             destination = nil
             state = .unavailable(message: Self.message(for: HistoryError.noDestination))
-            return
+            return true
         }
 
         destination = folder
         do {
             let report = try await service.load(folder)
-            index = TranscriptSearchIndex(report.documents)
+            let built = await TranscriptSearchIndex.building(report.documents)
+            guard generation == loadGeneration else { return false }
+            index = built
             state = .loaded(report)
         } catch {
+            guard generation == loadGeneration else { return false }
             state = .unavailable(message: Self.message(for: error))
         }
+        return true
     }
 
     /// The text of one session, for the detail pane's preview.
@@ -333,6 +436,197 @@ final class HistoryModel {
         withDestinationAccess { NSWorkspace.shared.open(url) }
     }
 
+    // MARK: - Names and pins
+
+    /// Whether a meeting can be renamed or pinned.
+    ///
+    /// Only a meeting with a recorded identity can: the derived sidecar that
+    /// holds a name and a pin is checked against that identity on every
+    /// read, and a legacy meeting has none to check it against.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: `true` when Rename and Pin are offered.
+    func canLabel(_ session: HistorySession) -> Bool {
+        session.sessionID != nil
+    }
+
+    /// Gives a meeting a name of the user's choosing, or takes its name away.
+    ///
+    /// Only the meeting's derived sidecar is written. The title in
+    /// `session.json`, the transcript's heading and the folder's name are
+    /// left exactly as they are, and the list and the detail pane go on
+    /// showing the recorded title beside the new name.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting.
+    ///   - name: The new name, or `nil` (or only whitespace) to list the
+    ///     meeting under its recorded title again.
+    /// - Returns: Whether the name was saved.
+    @discardableResult
+    func rename(_ session: HistorySession, to name: String?) async -> Bool {
+        await updateLabels(of: session, failureTitle: { "Couldn’t Rename “\(session.displayTitle)”" }) {
+            await $0.setDisplayName(name)
+        }
+    }
+
+    /// Pins a meeting to the top of the list, or unpins it.
+    ///
+    /// Written as a name is: to the derived sidecar, and nowhere else.
+    ///
+    /// - Parameters:
+    ///   - pinned: Whether the meeting is pinned.
+    ///   - session: The meeting.
+    /// - Returns: Whether the pin was saved.
+    @discardableResult
+    func setPinned(_ pinned: Bool, for session: HistorySession) async -> Bool {
+        let verb = pinned ? "Pin" : "Unpin"
+        return await updateLabels(of: session, failureTitle: { "Couldn’t \(verb) “\(session.displayTitle)”" }) {
+            await $0.setPinned(pinned)
+        }
+    }
+
+    /// Pins a meeting that is not pinned, and unpins one that is.
+    ///
+    /// Which of the two is decided when the change's turn comes, from what is
+    /// on disk then, not from the list as it stood when the command was
+    /// chosen: choosing Pin twice in quick succession pins the meeting and
+    /// then unpins it, as it would with a pause between.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: Whether the change was saved.
+    @discardableResult
+    func togglePinned(for session: HistorySession) async -> Bool {
+        var verb = session.labels.isPinned ? "Unpin" : "Pin"
+        return await updateLabels(of: session, failureTitle: { "Couldn’t \(verb) “\(session.displayTitle)”" }) {
+            let pinned = !$0.isPinned
+            verb = pinned ? "Pin" : "Unpin"
+            return await $0.setPinned(pinned)
+        }
+    }
+
+    /// Forgets a rename or pin that failed, once the user has read why.
+    func dismissLabelFailure() {
+        labelFailure = nil
+    }
+
+    /// The meeting whose name is being edited, while the rename sheet is up.
+    private(set) var renaming: HistorySession?
+
+    /// Opens the rename sheet for a meeting.
+    ///
+    /// - Parameter session: The meeting to name.
+    func beginRenaming(_ session: HistorySession) {
+        guard canLabel(session) else { return }
+        renaming = session
+    }
+
+    /// Closes the rename sheet without changing anything.
+    func cancelRenaming() {
+        renaming = nil
+    }
+
+    /// Closes the rename sheet and saves the name it settled on.
+    ///
+    /// - Parameter name: The new name, or `nil` for the recorded title.
+    func finishRenaming(_ name: String?) async {
+        guard let session = renaming else { return }
+        renaming = nil
+        await rename(session, to: name)
+    }
+
+    /// One passage as text to copy: its words verbatim, optionally after the
+    /// time the transcript states for it.
+    ///
+    /// - Parameters:
+    ///   - span: The passage.
+    ///   - includingTime: Whether to lead with its time.
+    /// - Returns: The text.
+    nonisolated static func copiedText(of span: TranscriptSpan, includingTime: Bool) -> String {
+        includingTime ? "\(span.timestampDescription) — \(span.text)" : span.text
+    }
+
+    /// Writes a meeting's name or pin and shows the result everywhere the
+    /// meeting is listed.
+    ///
+    /// The selected meeting is changed through ``derived``, which already
+    /// holds its sidecar, so a draft in the notes editor stays a draft and
+    /// its next save does not trip over a revision it never saw. Any other
+    /// meeting is read into an editor of its own for the length of the
+    /// change.
+    ///
+    /// A failure changes nothing on screen but the alert that explains it.
+    ///
+    /// Changes take turns: one asked for while another is still being
+    /// written waits for it, and then reads the meeting's state afresh, so it
+    /// is never refused as though something else had changed the sidecar.
+    ///
+    /// - Parameters:
+    ///   - session: The meeting.
+    ///   - failureTitle: What the alert says if the change cannot be saved,
+    ///     asked only then.
+    ///   - change: The write, which reports whether it succeeded.
+    /// - Returns: Whether the change was saved.
+    private func updateLabels(
+        of session: HistorySession,
+        failureTitle: () -> String,
+        _ change: (DerivedSessionModel) async -> Bool
+    ) async -> Bool {
+        guard canLabel(session) else { return false }
+        return await labelTurns.run {
+            labelFailure = nil
+            let editor: DerivedSessionModel
+            if session.id == selectedSessionID, derived.sessionID == session.sessionID {
+                editor = derived
+            } else {
+                editor = derived.detachedEditor()
+                await editor.load(session, destination: destination)
+            }
+
+            guard await change(editor) else {
+                labelFailure = LabelFailure(title: failureTitle(), message: editor.labelFailureMessage)
+                return false
+            }
+            applyLabels(HistoryMeetingLabels(displayName: editor.displayName, isPinned: editor.isPinned), to: session.id)
+            return true
+        }
+    }
+
+    /// Shows a meeting's new labels in the listing, the index and the
+    /// results, without reading the folder again.
+    ///
+    /// While the folder is being read there is no listing to change, and the
+    /// read under way may have found the sidecar as it was before this
+    /// write; the labels are kept and applied to that read's listing once it
+    /// is in.
+    ///
+    /// - Parameters:
+    ///   - labels: The name and pin now on disk.
+    ///   - id: The meeting's directory.
+    private func applyLabels(_ labels: HistoryMeetingLabels, to id: URL) {
+        guard case let .loaded(report) = state else {
+            if case .loading = state { labelsWrittenDuringLoad[id] = labels }
+            return
+        }
+        state = .loaded(HistoryReport(
+            documents: report.documents.map { $0.id == id ? $0.labelled(labels) : $0 },
+            problems: report.problems
+        ))
+        index = index.relabelling(id, as: labels)
+        refreshResults()
+    }
+
+    /// Applies the names and pins written while the folder was being read to
+    /// the listing that read produced.
+    private func reapplyLabelsWrittenDuringLoad() {
+        let written = labelsWrittenDuringLoad
+        labelsWrittenDuringLoad = [:]
+        for (id, labels) in written where document(for: id).map({ $0.session.labels != labels }) ?? false {
+            applyLabels(labels, to: id)
+        }
+    }
+
+    // MARK: - Export
+
     /// Whether an export is being written right now.
     var isExporting: Bool {
         if case .exporting = exportState { return true }
@@ -356,33 +650,92 @@ final class HistoryModel {
     /// - Parameter session: The meeting.
     /// - Returns: `true` when Export is offered.
     func canExport(_ session: HistorySession) -> Bool {
-        session.status != .inProgress && !isExporting
+        session.status != .inProgress && !isExporting && !isChoosingExportDestination
     }
 
-    /// Asks where to save a copy of a meeting's transcript, and writes one
-    /// there.
+    /// Asks where to save a meeting's transcript, and in which format, and
+    /// writes it there.
     ///
-    /// Explicit from end to end: nothing is read until the user has chosen a
-    /// destination, a cancelled panel leaves no file and no state, and the
-    /// copy is the transcript's bytes exactly. The meeting folder is only read.
+    /// Explicit from end to end. Before the panel opens, only the meeting's
+    /// passage-timing sidecar is read, to say whether its Format menu can
+    /// offer subtitles; the transcript is read once the user has chosen a
+    /// destination and a format, and a cancelled panel leaves no file and no
+    /// state. The exact copy, chosen to begin with, is the transcript's bytes
+    /// exactly. The meeting folder is only read.
     ///
-    /// - Parameter session: The meeting to export.
-    func exportTranscript(of session: HistorySession) async {
+    /// - Parameters:
+    ///   - session: The meeting to export.
+    ///   - suggestedName: The file name the panel offers, when not the
+    ///     meeting's own; trying again offers the name that failed.
+    ///   - format: The format the panel offers first: the exact copy, unless
+    ///     trying again, which offers the format that failed.
+    func exportTranscript(
+        of session: HistorySession,
+        suggestedName: String? = nil,
+        format: TranscriptExportFormat = .markdown
+    ) async {
         guard canExport(session) else { return }
-        let name = TranscriptExporter.suggestedFilename(for: session)
-        guard let target = chooseExportDestination(name, Self.exportMessage(for: session)) else { return }
+        isChoosingExportDestination = true
+        let subtitles = await exporter.subtitleAvailability(
+            for: session,
+            spanCount: document(for: session.id)?.spans.count,
+            from: destination
+        )
+        let request = TranscriptExportRequest(
+            suggestedName: suggestedName ?? TranscriptExporter.suggestedFilename(for: session, format: format),
+            message: Self.exportMessage(for: session),
+            initialFormat: format,
+            subtitles: subtitles
+        )
+        let choice = chooseExportDestination(request)
+        isChoosingExportDestination = false
+        guard let choice else { return }
 
         exportState = .exporting(sessionID: session.id)
+        exportRetry = nil
         do {
-            let result = try await exporter.export(session, from: destination, to: target)
+            let result = try await exporter.export(
+                session,
+                as: choice.format,
+                displayName: session.labels.displayName,
+                from: destination,
+                to: choice.destination
+            )
             exportState = .exported(sessionID: session.id, result: result)
         } catch {
+            let canTryAgain = (error as? TranscriptExportError)?.canTryAgain ?? true
+            exportRetry = canTryAgain ? choice : nil
             exportState = .failed(
                 sessionID: session.id,
                 message: (error as? LocalizedError)?.errorDescription
                     ?? TranscriptExportError.writeFailed.errorDescription ?? ""
             )
         }
+    }
+
+    /// Whether the failed export shown for a meeting can be tried again.
+    ///
+    /// - Parameter session: The meeting.
+    /// - Returns: `true` when Try Again is offered.
+    func canRetryExport(_ session: HistorySession) -> Bool {
+        guard case let .failed(id, _) = exportState, id == session.id else { return false }
+        return exportRetry != nil && canExport(session)
+    }
+
+    /// Asks again where to save an export after one failed, offering the
+    /// name and format that failed. The panel opens where it was last used,
+    /// so the user can free space, unlock a file or replace one and try the
+    /// same place, or choose another. A cancelled panel leaves the failure on
+    /// screen.
+    ///
+    /// - Parameter session: The meeting whose export failed.
+    func retryExport(of session: HistorySession) async {
+        guard canRetryExport(session), let retry = exportRetry else { return }
+        await exportTranscript(
+            of: session,
+            suggestedName: retry.destination.lastPathComponent,
+            format: retry.format
+        )
     }
 
     /// Forgets the last export's feedback.
@@ -396,33 +749,11 @@ final class HistoryModel {
     /// - Parameter session: The meeting being exported.
     /// - Returns: The message.
     nonisolated static func exportMessage(for session: HistorySession) -> String {
-        let copy = "ScribeKit saves an exact copy of this meeting's transcript. The meeting's own files are "
-            + "not changed, and nothing is uploaded."
+        let copy = "Markdown saves an exact copy of this meeting's transcript; the other formats are made "
+            + "from it. The meeting's own files are not changed, and nothing is uploaded."
         guard session.integrity.isWarning else { return copy }
-        return "This transcript has changed since ScribeKit closed it. The copy will be exactly what the "
-            + "file holds now. " + copy
-    }
-
-    /// Runs the system save panel for a transcript copy.
-    ///
-    /// The panel asks before replacing an existing file, which is the only way
-    /// an export can replace anything, and only at a location the user chose.
-    ///
-    /// - Parameters:
-    ///   - name: The suggested filename.
-    ///   - message: What the export does.
-    /// - Returns: The chosen destination, or `nil` when the user cancelled.
-    private static func runExportPanel(name: String, message: String) -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "Export Transcript"
-        panel.prompt = "Export"
-        panel.message = message
-        panel.nameFieldStringValue = name
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
+        return "This transcript has changed since ScribeKit closed it. The export will be made from the "
+            + "file as it is now. " + copy
     }
 
     /// Plays the retained audio around one review candidate.
@@ -471,9 +802,77 @@ final class HistoryModel {
         revealedSpanIndex ?? find.current?.spanIndex
     }
 
+    /// Waits until ``results`` answers the current query and filter.
+    ///
+    /// For tests and measurement. The screen itself never waits: it keeps
+    /// showing the earlier results until the new ones arrive.
+    func waitForSearch() async {
+        while isSearching, let task = searchTask {
+            await task.value
+        }
+    }
+
     /// Re-runs the search over the documents in memory.
+    ///
+    /// Without a query, listing is a filter over documents already in order,
+    /// so it happens at once. With one, matching runs off the main actor, and
+    /// the search before it is cancelled: only the latest query's results are
+    /// ever shown, and a query typed past is not finished.
     private func refreshResults() {
-        results = TranscriptSearch.results(for: query, in: index, filter: filter)
+        cancelSearch()
+        let query = query
+        let filter = filter
+        let index = index
+        if TranscriptSearch.normalized(query).isEmpty {
+            show(
+                HistoryListOrder.arranged(TranscriptSearch.results(for: query, in: index, filter: filter), by: sortOrder),
+                for: query,
+                filter: filter
+            )
+            return
+        }
+
+        let generation = searchGeneration
+        isSearching = true
+        searchTask = Task { [weak self] in
+            guard let found = try? await TranscriptSearch.concurrentResults(for: query, in: index, filter: filter),
+                  let self, generation == self.searchGeneration
+            else { return }
+            self.show(found, for: query, filter: filter)
+        }
+        searchProgressTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.searchProgressDelay)
+            guard !Task.isCancelled, let self, generation == self.searchGeneration, self.isSearching else { return }
+            self.showsSearchProgress = true
+        }
+    }
+
+    /// Shows the results of a finished search.
+    ///
+    /// - Parameters:
+    ///   - found: The results.
+    ///   - query: The query they answer.
+    ///   - filter: The filter they answer.
+    private func show(_ found: [HistorySearchResult], for query: String, filter: HistoryCaptureFilter) {
+        results = found
+        listedQuery = TranscriptSearch.normalized(query)
+        listedFilter = filter
+        isSearching = false
+        showsSearchProgress = false
+        searchProgressTask?.cancel()
+        searchProgressTask = nil
+        searchTask = nil
+    }
+
+    /// Abandons the search in flight, if there is one.
+    private func cancelSearch() {
+        searchGeneration += 1
+        searchTask?.cancel()
+        searchTask = nil
+        searchProgressTask?.cancel()
+        searchProgressTask = nil
+        isSearching = false
+        showsSearchProgress = false
     }
 
     /// Re-runs the find over the selected transcript, already in memory.

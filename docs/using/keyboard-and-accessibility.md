@@ -15,6 +15,10 @@ offers, and they read the same running meeting.
 | Meeting screen | View | ⌘1 |
 | History screen | View | ⌘2 |
 | Search History | Edit | ⌘F |
+| Rename Meeting… (the meeting selected in History) | File | ⇧⌘R |
+| Pin Meeting / Unpin Meeting | File | ⇧⌘P |
+| Export Transcript… | File | ⇧⌘E |
+| Show Meeting in Finder | File | — |
 | Next Match in a transcript | — (History detail) | ⌘G, or Return in the find field |
 | Previous Match in a transcript | — (History detail) | ⇧⌘G |
 | Pause Meeting | Meeting | ⌃⌘P |
@@ -28,8 +32,11 @@ offers, and they read the same running meeting.
 its files, and that is not an action to leave one mistyped keystroke away.
 
 Every item disables itself when it cannot do anything: the Meeting items when
-no meeting is running or the meeting is in a state that cannot take them, and
-**Search History** when the History screen is not on screen. The items are
+no meeting is running or the meeting is in a state that cannot take them,
+**Search History** when the History screen is not on screen, and the File
+items for a History meeting when none is selected or the selected one cannot
+take them — a meeting with no session record cannot be renamed or pinned, and
+one still recording cannot be exported. The items are
 derived from the same value the menu bar item is, so the window, the menu bar
 and the menus cannot disagree about what is currently possible.
 
@@ -43,7 +50,13 @@ and the menus cannot disagree about what is currently possible.
   VoiceOver reports which segment is selected, and with Keyboard navigation on
   it is reached with Tab and changed with the arrow keys.
 - The History list is a standard list: arrow keys move the selection, and the
-  detail follows it.
+  detail follows it. A secondary click on a row offers Pin or Unpin, Rename…
+  and Show in Finder for that meeting without selecting it; from the keyboard,
+  the same actions are in the File menu for the selected meeting. The **Sort**
+  menu sits in the footer, before Refresh.
+- A transcript preview passage offers **Copy Passage** as a VoiceOver action,
+  and a secondary click on its time offers **Copy Passage** and **Copy Passage
+  with Time**.
 - In a meeting's details, the find field at the top keeps the keyboard
   while you step through matches: Return and ⌘G go to the next match, ⇧⌘G to
   the previous one, Escape clears the field. Each step is announced — "Match 3
@@ -52,8 +65,13 @@ and the menus cannot disagree about what is currently possible.
 - **Show in Transcript** on a flagged review passage moves the preview to it
   and moves VoiceOver to that passage.
 - **Export…** sits with the other file actions and is reached with Tab when
-  Keyboard navigation is on; it opens a standard save panel. Whether the copy
-  was saved, or why not, is announced and stays on screen under the actions
+  Keyboard navigation is on; it opens a standard save panel, which saves the
+  exact copy unless another format is chosen in its **Format** menu, reached
+  with Tab like the panel's other controls. A subtitle format the meeting
+  cannot support is dimmed, and the reason is shown beneath the menu — see
+  [Exporting a transcript](history-and-search.md#exporting-a-transcript).
+  Whether the file was saved, or why not — including why a meeting cannot be
+  exported as subtitles — is announced and stays on screen under the actions
   with **Show in Finder** and **Dismiss**, so the result does not depend on
   noticing it appear.
 - On the Meeting screen, the microphone **Input** is a standard pop-up button.
@@ -80,8 +98,9 @@ shows:
   been marked reviewed, the recognised words, why it was flagged, and whether
   there is audio to play. Its Play Audio and Mark Reviewed buttons stay
   separate, because they are separate actions.
-- **A History row** reads as the meeting's title, status, date, capture mode
-  when it is known, and — for a match in speech — the match's time, the excerpt
+- **A History row** reads as the meeting's name, the title it was recorded
+  under when you renamed it, whether it is pinned, its status, date, capture
+  mode when it is known, and — for a match in speech — the match's time, the excerpt
   verbatim and how many matches the transcript has. The emphasis and the
   ellipses drawn around the excerpt are not read out.
 - **A transcript preview passage** reads as its time and words, and says when

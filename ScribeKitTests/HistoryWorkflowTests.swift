@@ -487,8 +487,10 @@ struct HistoryModelWorkflowTests {
         #expect(model.results.map(\.session.title) == ["Thinking Aloud"])
 
         model.query = "deployment"
+        await model.waitForSearch()
         #expect(model.results.map(\.session.title) == ["Thinking Aloud"])
         model.filter = .applications
+        await model.waitForSearch()
         #expect(model.results.map(\.session.title) == ["Release Planning", "Old Standup"])
 
         model.query = ""
@@ -505,6 +507,7 @@ struct HistoryModelWorkflowTests {
         let (model, _) = try makeModel()
         await model.load()
         model.query = "blocked"
+        await model.waitForSearch()
         let result = try #require(model.results.first)
         let opened = try #require(model.document(for: result.id))
         #expect(opened.session == result.session)
@@ -519,6 +522,7 @@ struct HistoryModelWorkflowTests {
         model.filter = .microphone
         model.query = "wait"
         await model.load()
+        await model.waitForSearch()
         #expect(model.filter == .microphone)
         #expect(model.results.map(\.session.title) == ["Thinking Aloud"])
     }

@@ -19,6 +19,7 @@ import Foundation
 ///   .scribekit/
 ///     session.json
 ///     review.json
+///     timing.json
 ///     derived.json
 /// ```
 ///
@@ -36,6 +37,9 @@ nonisolated struct SessionArtifactLayout: Equatable, Sendable {
 
     /// Name of the review sidecar inside ``metadataDirectory``.
     static let reviewFileName = "review.json"
+
+    /// Name of the passage-timing sidecar inside ``metadataDirectory``.
+    static let timingFileName = "timing.json"
 
     /// Name of the user-derived sidecar inside ``metadataDirectory``.
     static let derivedFileName = "derived.json"
@@ -83,13 +87,25 @@ nonisolated struct SessionArtifactLayout: Equatable, Sendable {
         metadataDirectory.appending(path: Self.reviewFileName, directoryHint: .notDirectory)
     }
 
+    /// The passage-timing sidecar: when each written span began and ended in
+    /// the meeting's captured audio, as the recogniser reported it.
+    ///
+    /// Source material, written once when the meeting closes and never
+    /// afterwards. It is optional bookkeeping like ``reviewURL``: a session
+    /// without one has no recorded passage timing, exactly like one recorded
+    /// before the file existed, and is simply not offered as subtitles.
+    var timingURL: URL {
+        metadataDirectory.appending(path: Self.timingFileName, directoryHint: .notDirectory)
+    }
+
     /// The user-derived sidecar: notes the user wrote and the review
     /// candidates they marked as dealt with.
     ///
     /// The only file in a session directory ScribeKit writes on the user's
     /// behalf after the meeting has closed. Everything beside it — the
-    /// transcript, the recording, `session.json` and `review.json` — is source
-    /// material and stays byte-identical while this one is written.
+    /// transcript, the recording, `session.json`, `review.json` and
+    /// `timing.json` — is source material and stays byte-identical while this
+    /// one is written.
     var derivedURL: URL {
         metadataDirectory.appending(path: Self.derivedFileName, directoryHint: .notDirectory)
     }

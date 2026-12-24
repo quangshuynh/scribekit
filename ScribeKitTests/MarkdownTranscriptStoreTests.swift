@@ -147,6 +147,35 @@ private nonisolated final class FakeSessionReviewStore: SessionReviewStoring {
     }
 }
 
+/// Records the passage-timing sidecars a session wrote, and can refuse to
+/// write one.
+private nonisolated final class FakeSessionPassageTimingStore: SessionPassageTimingStoring {
+    private struct State {
+        var written: [SessionPassageTiming] = []
+        var layouts: [SessionArtifactLayout] = []
+        var fails = false
+    }
+
+    private let state = Mutex(State())
+
+    /// The sidecars written, in order.
+    var written: [SessionPassageTiming] { state.withLock { $0.written } }
+
+    /// Where each was written, in order.
+    var layouts: [SessionArtifactLayout] { state.withLock { $0.layouts } }
+
+    /// Makes every write fail, as a read-only or full disk would.
+    func failWrites() { state.withLock { $0.fails = true } }
+
+    func writeTiming(_ timing: SessionPassageTiming, to layout: SessionArtifactLayout) throws {
+        try state.withLock { state in
+            if state.fails { throw SessionPassageTimingError.writeFailed }
+            state.written.append(timing)
+            state.layouts.append(layout)
+        }
+    }
+}
+
 @Suite("MarkdownTranscriptStore")
 struct MarkdownTranscriptStoreTests {
 
@@ -195,17 +224,30 @@ struct MarkdownTranscriptStoreTests {
     private func makeStore(
         access: FakeSecurityScopedAccess = FakeSecurityScopedAccess(),
         recoveryStore: FakeSessionRecoveryStore = FakeSessionRecoveryStore(),
-        reviewStore: FakeSessionReviewStore = FakeSessionReviewStore()
+        reviewStore: FakeSessionReviewStore = FakeSessionReviewStore(),
+        timingStore: FakeSessionPassageTimingStore = FakeSessionPassageTimingStore()
     ) -> (MarkdownTranscriptStore, FakeFileStore, FakeSecurityScopedAccess) {
         let fileStore = FakeFileStore()
         let store = MarkdownTranscriptStore(
             fileStore: fileStore,
             recoveryStore: recoveryStore,
             reviewStore: reviewStore,
+            timingStore: timingStore,
             access: access,
             timeZone: zone
         )
         return (store, fileStore, access)
+    }
+
+    /// A finalised span with its own start and end.
+    ///
+    /// - Parameters:
+    ///   - text: The recognised text.
+    ///   - start: Seconds of captured audio to its start.
+    ///   - end: Seconds of captured audio to its end.
+    /// - Returns: The segment.
+    private func segment(_ text: String, from start: Double, to end: Double) -> TranscriptSegment {
+        TranscriptSegment(text: text, startTime: start, endTime: end, state: .final, localeIdentifier: "en-US")
     }
 
     /// A finalised span the recogniser reported a confidence for.
@@ -1052,5 +1094,158 @@ struct MarkdownTranscriptStoreTests {
         #expect(fileStore.file.text.contains("**Ended:**"))
         #expect(fileStore.file.closeCount == 1)
         #expect(access.isBalanced)
+    }
+
+    // MARK: - Passage timing
+
+    @Test("A finished session records every written span's start and end, by the index the parser gives it")
+    func timingNamesSpansAsTheParserDoes() async throws {
+        let recoveryStore = FakeSessionRecoveryStore()
+        let timingStore = FakeSessionPassageTimingStore()
+        let (store, fileStore, _) = makeStore(recoveryStore: recoveryStore, timingStore: timingStore)
+        let layout = try await start(store)
+
+        try await store.appendFinalSegment(segment("Good morning everyone.", from: 0.48, to: 3.12))
+        try await store.recordGap(TranscriptGap(startTime: 3.5, duration: 1.25, reason: .audioDropped))
+        try await store.appendFinalSegment(segment("Let us start with the budget.", from: 5, to: 7.25))
+        try await store.recordPause(at: startedAt.addingTimeInterval(10), capturedDuration: 10)
+        try await store.recordResume(at: startedAt.addingTimeInterval(70), capturedDuration: 10)
+        try await store.appendFinalSegment(segment("   ", from: 10.5, to: 11))
+        try await store.appendFinalSegment(segment("Après la pause — 東京 🚀.", from: 12.5, to: 15))
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(80), outcome: .completed, capturedDuration: 20)
+
+        let timing = try #require(timingStore.written.first)
+        #expect(timingStore.written.count == 1)
+        #expect(timingStore.layouts == [layout])
+        #expect(timing.schemaVersion == SessionPassageTiming.currentSchemaVersion)
+        #expect(timing.sessionID == recoveryStore.storedMetadata(in: layout.directory)?.sessionID)
+        #expect(timing.spans == [
+            PassageTiming(spanIndex: 0, startSeconds: 0.48, endSeconds: 3.12),
+            PassageTiming(spanIndex: 1, startSeconds: 5, endSeconds: 7.25),
+            PassageTiming(spanIndex: 2, startSeconds: 12.5, endSeconds: 15)
+        ])
+
+        // The gap, the pause, the resume and the blank segment took no index:
+        // the parser numbers the same spans the same way.
+        let document = TranscriptDocument.parse(fileStore.file.text)
+        #expect(document.spans.map(\.index) == timing.spans.map(\.spanIndex))
+        #expect(document.spans.map(\.text) == [
+            "Good morning everyone.",
+            "Let us start with the budget.",
+            "Après la pause — 東京 🚀."
+        ])
+    }
+
+    @Test("Times are kept exactly as the recogniser reported them, never rounded or adjusted")
+    func timingKeepsTheReportedValues() async throws {
+        let timingStore = FakeSessionPassageTimingStore()
+        let (store, _, _) = makeStore(timingStore: timingStore)
+        _ = try await start(store)
+
+        try await store.appendFinalSegment(segment("Overlapping.", from: 0.1 + 0.2, to: 59.9995))
+        try await store.appendFinalSegment(segment("Starts before the last one ended.", from: 59.5, to: 59.5))
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(60))
+
+        let timing = try #require(timingStore.written.first)
+        #expect(timing.spans.map(\.startSeconds) == [0.1 + 0.2, 59.5])
+        #expect(timing.spans.map(\.endSeconds) == [59.9995, 59.5])
+    }
+
+    @Test("A span that never reached the file is never timed")
+    func failedAppendIsNotTimed() async throws {
+        let timingStore = FakeSessionPassageTimingStore()
+        let (store, fileStore, _) = makeStore(timingStore: timingStore)
+        _ = try await start(store)
+
+        try await store.appendFinalSegment(segment("Written.", from: 1, to: 2))
+        fileStore.file.failAppends(with: CocoaError(.fileWriteOutOfSpace))
+        await #expect(throws: TranscriptPersistenceError.self) {
+            try await store.appendFinalSegment(segment("Lost.", from: 3, to: 4))
+        }
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(64), outcome: .failed)
+
+        let timing = try #require(timingStore.written.first)
+        #expect(timing.spans == [PassageTiming(spanIndex: 0, startSeconds: 1, endSeconds: 2)])
+        #expect(TranscriptDocument.parse(fileStore.file.text).spans.count == 1)
+    }
+
+    @Test("A meeting with nothing said records that it timed no spans")
+    func emptyMeetingRecordsNoSpans() async throws {
+        let timingStore = FakeSessionPassageTimingStore()
+        let (store, _, _) = makeStore(timingStore: timingStore)
+        _ = try await start(store)
+
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(60))
+
+        #expect(timingStore.written.map(\.spans) == [[]])
+    }
+
+    @Test("Timing is written only when the meeting closes, never while it runs")
+    func timingIsWrittenOnlyAtClose() async throws {
+        let timingStore = FakeSessionPassageTimingStore()
+        let (store, _, _) = makeStore(timingStore: timingStore)
+        _ = try await start(store)
+
+        try await store.appendFinalSegment(segment("Still talking.", from: 1, to: 2))
+        try await store.recordPause(at: startedAt.addingTimeInterval(5), capturedDuration: 5)
+
+        #expect(timingStore.written.isEmpty)
+    }
+
+    @Test("A timing sidecar that cannot be written does not fail a meeting whose transcript is safe")
+    func timingFailureDoesNotFailTheMeeting() async throws {
+        let recoveryStore = FakeSessionRecoveryStore()
+        let timingStore = FakeSessionPassageTimingStore()
+        timingStore.failWrites()
+        let (store, fileStore, access) = makeStore(recoveryStore: recoveryStore, timingStore: timingStore)
+        let layout = try await start(store)
+
+        try await store.appendFinalSegment(segment("The boat hole telemetry.", from: 5, to: 6))
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(60))
+
+        #expect(timingStore.written.isEmpty)
+        #expect(fileStore.file.text.contains("**Ended:**"))
+        #expect(fileStore.file.closeCount == 1)
+        #expect(recoveryStore.storedMetadata(in: layout.directory)?.status == .completed)
+        #expect(access.isBalanced)
+    }
+
+    @Test("A real meeting writes timing.json beside its record, readable and numbered as the parser numbers spans")
+    func writesRealTimingSidecar() async throws {
+        let root = URL.temporaryDirectory.appending(
+            path: "scribekit-tests-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MarkdownTranscriptStore(access: FakeSecurityScopedAccess(), timeZone: zone)
+        let meeting = MeetingSession(
+            title: "iOS Training - Day 2",
+            createdAt: startedAt,
+            selectedSources: [.application(bundleIdentifier: "com.example.Teams", displayName: "Microsoft Teams")],
+            destination: root
+        )
+
+        let layout = try await store.startSession(meeting, localeIdentifier: "en-US", startedAt: startedAt)
+        try await store.appendFinalSegment(segment("Today we are learning about closures.", from: 2, to: 4.75))
+        try await store.recordGap(TranscriptGap(startTime: 5, duration: 0.5, reason: .audioDropped))
+        try await store.appendFinalSegment(segment("A closure is a block of code.", from: 65.125, to: 68))
+        try await store.finishSession(endedAt: startedAt.addingTimeInterval(120))
+
+        let data = try Data(contentsOf: layout.timingURL)
+        let timing = try SessionPassageTiming.decoded(from: data)
+        let record = try SessionRecoveryMetadata.decoded(from: Data(contentsOf: layout.metadataURL))
+        #expect(timing.sessionID == record.sessionID)
+        #expect(timing.spans == [
+            PassageTiming(spanIndex: 0, startSeconds: 2, endSeconds: 4.75),
+            PassageTiming(spanIndex: 1, startSeconds: 65.125, endSeconds: 68)
+        ])
+        #expect(try timing.encoded() == data)
+        let document = TranscriptDocument.parse(try String(contentsOf: layout.transcriptURL, encoding: .utf8))
+        #expect(document.spans.map(\.index) == timing.spans.map(\.spanIndex))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: layout.metadataDirectory.path(percentEncoded: false))
+            .sorted() == ["review.json", "session.json", "timing.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: layout.directory.path(percentEncoded: false))
+            .sorted() == [".scribekit", "transcript.md"])
     }
 }

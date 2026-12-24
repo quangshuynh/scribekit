@@ -33,9 +33,12 @@ are consequences of decisions, and several of them are deliberate.
   that were measured could not separate more than two voices, or two similar
   ones, reliably enough to show. ScribeKit also never identifies people by
   voice. See [Speaker Diarization Research](../development/speaker-diarization.md).
-- **No editing, renaming or deleting.** Transcript history is read-only; the
-  files are yours to manage in the Finder. Export writes an exact copy of a
-  transcript where you choose, and there is no Share menu, PDF or other format.
+- **No editing or deleting, and no file is renamed.** A transcript is never
+  changed and its folder keeps its name; a name you give a meeting is kept in
+  its derived sidecar, beside your notes. The files are yours to manage in the
+  Finder. Export writes an exact copy of a
+  transcript where you choose, or plain text, JSON or subtitles made from it;
+  there is no Share menu and no PDF.
 - **Integrity checking is evidence, not protection.** The checksum ScribeKit
   records sits beside the transcript in an ordinary file, so editing both makes
   a changed transcript verify. Meetings recorded before checksums existed, and
@@ -155,6 +158,17 @@ See [Microphone Transcription](../using/microphone-transcription.md).
   long the pause lasted. The transcript does.
 - **`Duration` and `Captured` are not derived from each other.** One is the
   meeting's wall-clock length, the other the length of the recording.
+- **Only meetings that recorded passage times can be exported as subtitles.**
+  Each passage's start and end are kept when a meeting closes. A meeting
+  recorded before ScribeKit kept them, or one it never closed, has none, and
+  the transcript's clock times are never used in their place. Nor is a meeting
+  whose transcript has changed since it was closed.
+- **Subtitle times follow the recording, not the clock.** They count from the
+  first captured frame, leave out time spent paused, and are where the
+  recogniser placed the words rather than a measurement of when speech began
+  and ended. Passages after an automatic recogniser restart can be placed late
+  by a short interval that has not been measured. See
+  [Passage Timing](passage-timing.md#where-it-is-inexact-honestly).
 
 ## Audio files
 
@@ -176,11 +190,14 @@ See [Microphone Transcription](../using/microphone-transcription.md).
 - **ScribeKit's own writing is not searched** — the header, minute headings,
   gap markers, the interruption notice and the footer.
 - **Whole transcripts are held in memory while History is open**, so its cost
-  grows with the folder. Measured in a debug build: 200 one-hour meetings —
-  48,000 spans, 7.9 MB — load in 0.82 s, for a 17 MB memory increase; in an
-  optimised build a keystroke's search over the same size takes at most 20 ms.
-  A folder several times larger would justify an on-disk index; nothing smaller
-  does.
+  grows with the folder. Loading 2,000 synthetic one-hour meetings grew the
+  footprint by up to about 230 MB in an optimised build; see
+  [Performance](../PERFORMANCE.md#interval-34-history-at-200-1000-and-2000-meetings).
+- **Search is linear, and slowest for text with accents.** A passage or a query
+  with a character outside ASCII, such as a French transcript, is compared
+  character by character. Over 2,000 one-hour meetings that took up to 4.6
+  seconds. The search runs beside the window, which stays responsive, and the
+  list shows its progress, but the time still grows with the folder.
 - **Filtering is by capture mode only.** There is no date filter. A transcript
   with no session record has no known mode and is listed only under All.
 - **Transcript find covers speech only.** Transcription gaps, pauses and

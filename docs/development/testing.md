@@ -3,9 +3,40 @@
 Unit tests use [Swift Testing](https://developer.apple.com/documentation/testing)
 (`import Testing`, `@Test`, `#expect`) and live in `ScribeKitTests`.
 
+## Running the tests
+
 ```bash
 xcodebuild -project ScribeKit.xcodeproj -scheme ScribeKit -destination 'platform=macOS' test
 ```
+
+That is the suite CI runs. The scheme's test action runs `ScribeKitTests` in
+the Debug configuration; the UI test target, `ScribeKitUITests`, is marked
+skipped in the scheme and does not run. The tests are hosted by
+`ScribeKit.app`, so a test run builds and launches the application: it needs
+macOS 26.5 or later, and the same signing choice as a build — your own team,
+or CI's ad-hoc settings:
+
+```bash
+xcodebuild -project ScribeKit.xcodeproj -scheme ScribeKit -destination 'platform=macOS' \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
+```
+
+To run one suite, name its type after the test target:
+
+```bash
+xcodebuild -project ScribeKit.xcodeproj -scheme ScribeKit -destination 'platform=macOS' \
+  test -only-testing:ScribeKitTests/TranscriptExportFaultTests
+```
+
+`TranscriptExportFaultTests` is the transcript export's fault-injection suite;
+any suite's type name works the same way, and a single test is named by adding
+its function with parentheses: `ScribeKitTests/<Suite>/<test>()`. The exact
+commands CI runs, and how to reproduce them, are in
+[Building](building.md#continuous-integration).
+
+A failure that reproduces is worth reporting.
+[Troubleshooting](troubleshooting.md#reporting-a-problem) says what to include,
+and what to leave out: never a real transcript or recording.
 
 ## What is worth testing
 
@@ -49,6 +80,21 @@ instead, and what was found is recorded in
 
 CI runs build and unit tests only. There is no linting, formatting, coverage or
 UI test job.
+
+## Measurement and fault tools
+
+Three scripts under `Tools/` do what an ordinary test run does not: run in real
+time, mount real disks, or build large synthetic collections. They are
+developer tooling, not part of the application; none runs in CI, and the test
+suites behind the soak and the benchmark are skipped by an ordinary
+`xcodebuild test`. Measurements taken on hardware are recorded in
+[Performance & Energy](../PERFORMANCE.md).
+
+| Tool | What it runs |
+| --- | --- |
+| [`Tools/SoakValidation`](https://github.com/quangshuynh/scribekit/tree/main/Tools/SoakValidation) | `run-soak.sh <case> [minutes] [bundle-id]`: one real-time soak of a Release build, with real ScreenCaptureKit capture and on-device recognition fed synthetic speech. It needs Screen & System Audio Recording granted to the test host and a running application to capture; its README lists the cases and settings. |
+| [`Tools/HistoryBenchmark`](https://github.com/quangshuynh/scribekit/tree/main/Tools/HistoryBenchmark) | `run-benchmark.sh [label] [scales] [languages]`: History loading, indexing, search, find, memory and main-actor time over synthetic meetings in a Release build, written to a JSON report. Its README says where the report goes and what each figure means. |
+| [`Tools/ExportFaultCheck`](https://github.com/quangshuynh/scribekit/tree/main/Tools/ExportFaultCheck) | `run-export-fault-check.sh`: compiles transcript export's staged writer into a small command-line tool and runs it outside the sandbox against real disk images made with `hdiutil` — full, read-only, exFAT and APFS. The unit tests run inside the sandboxed application instead, where `TranscriptExportFaultTests` injects failures like these at the system-call boundary. |
 
 ## Microphone transcription on a real Mac
 

@@ -9,6 +9,10 @@ import Foundation
 ///
 /// The order of the cases is the order results appear in, so ranking is a
 /// property of the model rather than a comparison function's private opinion.
+///
+/// A meeting the user renamed has two titles, the name they gave it and the
+/// title it was recorded under, and matches on whichever of the two matches
+/// more strongly. A meeting with no name has one, exactly as before.
 nonisolated enum HistoryMatchKind: Int, Comparable, Equatable, Sendable {
     /// No query was entered, so every session is shown.
     case unfiltered
@@ -191,8 +195,9 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
 
     /// What assistive technology reads for this result's row.
     ///
-    /// One sentence per fact, in the order the row shows them: the title, the
-    /// status as a word, the date, the capture mode when it is known, and for
+    /// One sentence per fact, in the order the row shows them: the name the
+    /// meeting is listed under, the title it was recorded under when the user
+    /// renamed it, whether it is pinned, the status as a word, the date, the capture mode when it is known, and for
     /// a match in speech, where it is, the excerpt verbatim and how many
     /// matches there are. The excerpt's highlight and the ellipses the row
     /// draws are presentation and are not read out.
@@ -200,7 +205,10 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
     /// - Parameter date: The row's date, as the row shows it.
     /// - Returns: The description.
     func accessibilityDescription(date: String) -> String {
-        var parts = ["\(session.title).", "\(session.status.displayName).", "\(date)."]
+        var parts = ["\(session.displayTitle)."]
+        if session.isRenamed { parts.append("Recorded as \(session.title).") }
+        if session.labels.isPinned { parts.append("Pinned.") }
+        parts += ["\(session.status.displayName).", "\(date)."]
         if let mode = session.knownCaptureMode { parts.append("\(mode.displayName).") }
         if let excerpt {
             parts.append("Match at \(excerpt.timestampDescription): \(excerpt.text)")
@@ -229,7 +237,7 @@ nonisolated struct HistorySearchResult: Identifiable, Equatable, Sendable {
 nonisolated struct TranscriptSearchIndex: Sendable {
 
     /// One document with its spans prepared for matching.
-    private struct Entry {
+    fileprivate struct Entry: Sendable {
         let document: TranscriptSearchDocument
 
         /// The lower-cased ASCII bytes of each span, in span order, or `nil`
@@ -247,10 +255,33 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     /// - Parameter documents: The sessions and their text, from
     ///   ``HistoryService``.
     init(_ documents: [TranscriptSearchDocument]) {
+        self.init(documents: documents, entries: documents.map(Self.entry(for:)))
+    }
+
+    private init(documents: [TranscriptSearchDocument], entries: [Entry]) {
         self.documents = documents
-        entries = documents.map { document in
-            Entry(document: document, folded: document.spans.map { TranscriptSearchIndex.folded($0.text) })
-        }
+        self.entries = entries
+    }
+
+    /// Prepares a set of documents for searching off the main actor, several
+    /// documents at once.
+    ///
+    /// The index is the one ``init(_:)`` builds; only where and how quickly
+    /// it is built differ.
+    ///
+    /// - Parameter documents: The sessions and their text, from
+    ///   ``HistoryService``.
+    /// - Returns: The index.
+    @concurrent
+    static func building(_ documents: [TranscriptSearchDocument]) async -> TranscriptSearchIndex {
+        let runs = BoundedConcurrency.chunks(of: documents, count: BoundedConcurrency.defaultWidth * 4)
+        let entries = await BoundedConcurrency.map(runs) { run in run.map(entry(for:)) }
+        return TranscriptSearchIndex(documents: documents, entries: Array(entries.joined()))
+    }
+
+    /// One document with the folded form of each of its spans.
+    private static func entry(for document: TranscriptSearchDocument) -> Entry {
+        Entry(document: document, folded: document.spans.map { folded($0.text) })
     }
 
     /// An empty index, for a screen that has not loaded anything.
@@ -275,11 +306,39 @@ nonisolated struct TranscriptSearchIndex: Sendable {
         return TranscriptSearch.occurrences(of: query, in: entry.document.spans, folded: entry.folded)
     }
 
+    /// The same index with one meeting's labels replaced.
+    ///
+    /// A rename or a pin changes what a meeting is called and where it is
+    /// listed, never its words, so the folded spans are kept and nothing is
+    /// prepared again.
+    ///
+    /// - Parameters:
+    ///   - id: The meeting's directory.
+    ///   - labels: Its new name and pin.
+    /// - Returns: The index, unchanged when the meeting is not in it.
+    func relabelling(_ id: URL, as labels: HistoryMeetingLabels) -> TranscriptSearchIndex {
+        TranscriptSearchIndex(
+            documents: documents.map { $0.id == id ? $0.labelled(labels) : $0 },
+            entries: entries.map { entry in
+                guard entry.document.id == id else { return entry }
+                return Entry(document: entry.document.labelled(labels), folded: entry.folded)
+            }
+        )
+    }
+
     /// Runs `body` over each document and the folded form of its spans.
     ///
     /// - Parameter body: Called once per document.
     fileprivate func forEachEntry(_ body: (TranscriptSearchDocument, [[UInt8]?]) -> Void) {
         for entry in entries { body(entry.document, entry.folded) }
+    }
+
+    /// The documents in contiguous runs, in index order, for searching
+    /// several at once.
+    ///
+    /// - Parameter count: How many runs to aim for.
+    fileprivate func runs(count: Int) -> [ArraySlice<Entry>] {
+        BoundedConcurrency.chunks(of: entries, count: count)
     }
 
     /// The lower-cased ASCII bytes of a string.
@@ -307,6 +366,10 @@ nonisolated struct TranscriptSearchIndex: Sendable {
 
     /// Finds the first occurrence of one byte sequence in another.
     ///
+    /// Byte for byte the answer a position-by-position comparison gives:
+    /// `memchr` finds each place the needle's first byte occurs among the
+    /// positions a match could start at, and `memcmp` compares the rest.
+    ///
     /// - Parameters:
     ///   - needle: The bytes to look for, already folded.
     ///   - haystack: The bytes to look in, already folded.
@@ -314,18 +377,23 @@ nonisolated struct TranscriptSearchIndex: Sendable {
     /// - Returns: The offset of the match, or `nil` when there is none.
     static func firstOccurrence(of needle: [UInt8], in haystack: [UInt8], from start: Int) -> Int? {
         guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
-        let first = needle[0]
         let limit = haystack.count - needle.count
         var index = max(0, start)
-        while index <= limit {
-            if haystack[index] == first {
-                var offset = 1
-                while offset < needle.count, haystack[index + offset] == needle[offset] { offset += 1 }
-                if offset == needle.count { return index }
+        guard index <= limit else { return nil }
+        return haystack.withUnsafeBytes { hay in
+            needle.withUnsafeBytes { pin in
+                guard let base = hay.baseAddress, let pattern = pin.baseAddress else { return nil }
+                let first = Int32(pin[0])
+                let rest = pin.count - 1
+                while index <= limit {
+                    guard let found = memchr(base + index, first, limit - index + 1) else { return nil }
+                    let position = base.distance(to: UnsafeRawPointer(found))
+                    if rest == 0 || memcmp(base + position + 1, pattern + 1, rest) == 0 { return position }
+                    index = position + 1
+                }
+                return nil
             }
-            index += 1
         }
-        return nil
     }
 }
 
@@ -398,6 +466,48 @@ nonisolated enum TranscriptSearch {
             matches.append(match)
         }
         return matches.sorted(by: isOrderedBefore).map(\.result)
+    }
+
+    /// Runs a query exactly as ``results(for:in:filter:)`` does — the same
+    /// matches, ranked in the same order — off the main actor and over several
+    /// documents at once, and stops as soon as the task running it is
+    /// cancelled.
+    ///
+    /// A search field starts one of these for each keystroke and cancels the
+    /// one before, so a query the user has already typed past is abandoned
+    /// rather than finished, and typing never waits for matching.
+    ///
+    /// - Parameters:
+    ///   - query: What the user typed.
+    ///   - index: The loaded transcripts, prepared for matching.
+    ///   - filter: Which meetings to consider at all.
+    /// - Returns: The matching sessions, best match first.
+    /// - Throws: `CancellationError` when the task was cancelled before the
+    ///   search finished. A cancelled search returns nothing partial.
+    @concurrent
+    static func concurrentResults(
+        for query: String,
+        in index: TranscriptSearchIndex,
+        filter: HistoryCaptureFilter = .all
+    ) async throws -> [HistorySearchResult] {
+        let needle = normalized(query)
+        guard !needle.isEmpty else { return results(for: query, in: index, filter: filter) }
+
+        let foldedNeedle = TranscriptSearchIndex.folded(needle)
+        let runs = index.runs(count: BoundedConcurrency.defaultWidth * 4)
+        let scored = await BoundedConcurrency.map(runs) { run in
+            var found: [(result: HistorySearchResult, firstSpan: Int)] = []
+            for entry in run {
+                if Task.isCancelled { break }
+                guard filter.includes(entry.document.session),
+                      let match = evaluate(needle, foldedNeedle: foldedNeedle, against: entry.document, folded: entry.folded)
+                else { continue }
+                found.append(match)
+            }
+            return found
+        }
+        try Task.checkCancellation()
+        return scored.joined().sorted(by: isOrderedBefore).map(\.result)
     }
 
     /// Runs a query over documents that have not been prepared yet.
@@ -475,7 +585,9 @@ nonisolated enum TranscriptSearch {
         against document: TranscriptSearchDocument,
         folded: [[UInt8]?]
     ) -> (result: HistorySearchResult, firstSpan: Int)? {
-        let titleKind = titleKind(needle, title: document.session.title)
+        let titleKind = [document.session.labels.displayName, document.session.title]
+            .compactMap { $0.flatMap { Self.titleKind(needle, title: $0) } }
+            .min()
 
         var count = 0
         var excerpt: TranscriptExcerpt?

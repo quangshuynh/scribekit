@@ -54,8 +54,9 @@ all.
 
 - It will not rewrite your transcript. Recognised speech is source material:
   no AI cleanup, no summarisation, no grammar correction, no inferred
-  substitutions. Notes and reviewed marks are derived artifacts kept in a
-  separate file that cannot reach the transcript.
+  substitutions. Notes, reviewed marks and the names and pins you give
+  meetings are derived artifacts kept in a separate file that cannot reach the
+  transcript.
 - It will not hide the fact that it is recording. Capture is always visible.
 - It will not claim a meeting finished when it did not. A capture stream that
   dies under a meeting is recorded as an interruption, not as a completion.
@@ -68,6 +69,8 @@ all.
 - New to the app: [Requirements](getting-started/requirements.md) →
   [Build & Run](getting-started/build-and-run.md) →
   [First Meeting](getting-started/first-meeting.md)
+- Stuck building, testing or granting a permission:
+  [Troubleshooting](development/troubleshooting.md)
 - Curious how it holds together: [Architecture](internals/architecture.md)
 - Worried about your data: [Local-first Model](privacy/local-first.md)
 - Measured evidence for the efficiency claims:
