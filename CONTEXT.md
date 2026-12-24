@@ -5,8 +5,8 @@ Current working state of the repository. Keep this short and current; see
 
 ## Current milestone
 
-Interval 35 — search through text outside ASCII, on branch
-`interval/35-unicode-search-folding`, not yet merged. History matches French
+Interval 35 — search through text outside ASCII, open as pull request 45 and
+not yet merged. History matches French
 text, and any word with an accent, on a key it builds for each character when
 it loads, instead of one character at a time, with exactly Interval 34's
 matches, offsets, ranking and order. At 2,000 meetings a French search took
