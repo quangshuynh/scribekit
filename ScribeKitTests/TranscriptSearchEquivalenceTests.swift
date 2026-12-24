@@ -93,7 +93,7 @@ nonisolated enum ReferenceSearch {
         var scored: [(result: HistorySearchResult, firstSpan: Int)] = []
         for document in documents {
             let titleKind = [document.session.labels.displayName, document.session.title]
-                .compactMap { $0.flatMap { titleKind(needle, title: $0) } }
+                .compactMap { $0.flatMap { Self.titleKind(needle, title: $0) } }
                 .min()
             var count = 0
             var excerpt: TranscriptExcerpt?
