@@ -61,6 +61,20 @@ nonisolated struct TranscriptSearchFolding {
         case joins
     }
 
+    /// Why reading text where it lies stopped before its end.
+    private enum Stop {
+        /// A character has no key.
+        case noKey
+
+        /// A scalar can join a neighbour, so the text must be read one
+        /// character at a time.
+        case joins
+
+        /// The text must be read one scalar at a time, into a buffer of its
+        /// own: a key is longer or shorter than the scalar it stands for.
+        case byScalar
+    }
+
     /// The scalars outside ASCII met so far.
     private var known: [Unicode.Scalar: Contribution] = [:]
 
@@ -74,13 +88,85 @@ nonisolated struct TranscriptSearchFolding {
     /// ASCII character, a tab or a line break included, is kept as it is,
     /// because `String.range(of:options:)` keeps it.
     ///
-    /// Text made only of scalars that stand alone is read one scalar at a
-    /// time. Text with a combining mark or another joining scalar is read one
-    /// character at a time, which is slower and gives the same keys.
+    /// Text made only of scalars that stand alone is read where it lies: its
+    /// UTF-8 is copied once, each ASCII letter lowered and each other scalar
+    /// overwritten by its key, which nearly always has the same length. Text
+    /// whose keys change its length, or whose storage is not contiguous, is
+    /// read one scalar at a time instead. Text with a combining mark or
+    /// another joining scalar is read one character at a time. All three give
+    /// the same keys.
     ///
     /// - Parameter text: The text to fold.
     /// - Returns: The key bytes, or `nil` when some character has no key.
     mutating func keys(of text: String) -> [UInt8]? {
+        var stop: Stop?
+        let read = text.utf8.withContiguousStorageIfAvailable { keysInPlace(of: $0, stop: &stop) }
+        switch stop {
+        case nil:
+            if let read { return read }
+        case .noKey?:
+            return nil
+        case .joins?:
+            return Self.keysByCharacter(of: text)
+        case .byScalar?:
+            break
+        }
+        return keysByScalar(of: text)
+    }
+
+    /// Text read where it lies.
+    ///
+    /// - Parameters:
+    ///   - utf8: The text's UTF-8, which Swift has already validated.
+    ///   - stop: Set when the reading cannot finish here, and why.
+    /// - Returns: The key bytes, or nothing to keep when `stop` is set.
+    private mutating func keysInPlace(of utf8: UnsafeBufferPointer<UInt8>, stop: inout Stop?) -> [UInt8] {
+        var bytes = Array(utf8)
+        var index = 0
+        while index < utf8.count {
+            let byte = utf8[index]
+            if byte < 0x80 {
+                if byte &- UInt8(ascii: "A") < 26 {
+                    bytes[index] = byte | 0x20
+                } else if byte == UInt8(ascii: "\r"), index + 1 < utf8.count, utf8[index + 1] == UInt8(ascii: "\n") {
+                    // A carriage return and a line feed are one character,
+                    // which has no key.
+                    stop = .noKey
+                    return []
+                }
+                index += 1
+                continue
+            }
+            let length = byte < 0xE0 ? 2 : byte < 0xF0 ? 3 : 4
+            var value = UInt32(byte & (0xFF >> (length + 1)))
+            for offset in 1..<length { value = value << 6 | UInt32(utf8[index + offset] & 0x3F) }
+            guard let scalar = Unicode.Scalar(value) else {
+                // A string's UTF-8 is valid, so this never happens; were it
+                // to, reading one scalar at a time decides.
+                stop = .byScalar
+                return []
+            }
+            switch contribution(of: scalar) {
+            case .key(let key):
+                guard key.utf8.count == length else {
+                    stop = .byScalar
+                    return []
+                }
+                for (offset, unit) in key.utf8.enumerated() { bytes[index + offset] = unit }
+            case .noKey:
+                stop = .noKey
+                return []
+            case .joins:
+                stop = .joins
+                return []
+            }
+            index += length
+        }
+        return bytes
+    }
+
+    /// Text read one scalar at a time, into a buffer of its own.
+    private mutating func keysByScalar(of text: String) -> [UInt8]? {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(text.utf8.count)
         var afterCarriageReturn = false
